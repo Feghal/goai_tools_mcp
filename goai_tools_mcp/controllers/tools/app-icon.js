@@ -5,6 +5,7 @@ const { createCanvas, loadImage } = require('@napi-rs/canvas');
 const toolResult = require('../../utils/toolResult');
 const toolAnnotations = require('../../utils/toolAnnotations');
 const byteLimits = require('../../utils/byteLimits');
+const { looksLikeImage } = require('../../utils/imageSniff');
 const outputStore = require('../../utils/outputStore');
 const { zip } = require('../../utils/zip');
 
@@ -193,7 +194,10 @@ async function generateAppIconSet(input) {
   try {
     img = await loadImage(buffer);
   } catch (err) {
-    throw new toolResult.InputError(`Source image could not be read as an image (${err.message}).`);
+    const message = `Source image could not be read as an image (${err.message}).`;
+    // Not an image at all is the caller's input; an image the decoder cannot
+    // handle is the library's problem and stays outcome=error.
+    throw looksLikeImage(buffer) ? new Error(message) : new toolResult.InputError(message);
   }
 
   // @napi-rs/canvas's loadImage() applies NO dimension limit of its own, and
@@ -339,6 +343,9 @@ function register(server) {
           mimeType: result.mimeType,
           filename: result.filename,
         });
+        // A failed store comes back as an error result; spreading only its content
+        // would drop isError and turn the failure into a success.
+        if (bin.isError) return bin;
         const meta = toolResult.ok(result.stats);
         return { content: [...meta.content, ...bin.content], structuredContent: meta.structuredContent };
       } catch (err) {

@@ -216,12 +216,17 @@ function runFfmpeg(args, opts) {
 // are read from `ffmpeg -i <file>` itself: with no output specified it always
 // exits non-zero, but stderr carries the stream info we need either way.
 async function probeVideo(filePath, timeoutMs) {
-  const { stderr } = await runFfmpeg([...THREAD_ARGS, '-i', filePath], { timeoutMs });
+  const { stderr, code, timedOut } = await runFfmpeg([...THREAD_ARGS, '-i', filePath], { timeoutMs });
   const resMatch = stderr.match(/Video:[^\n]*?(\d{2,5})x(\d{2,5})/);
   if (!resMatch) {
-    throw new toolResult.InputError(
-      `That file could not be read as a video (no decodable video stream found). ffmpeg said: ${stderr.trim().slice(-400) || 'no output'}`
-    );
+    const message =
+      `That file could not be read as a video (no decodable video stream found). ffmpeg said: ${stderr.trim().slice(-400) || 'no output'}`;
+    // Only a probe that ran to a normal exit and found no video stream says
+    // anything about the caller's file. One that timed out, or was killed by
+    // a signal (code === null: OOM kill, crash), says nothing about it, and
+    // must stay outcome=error.
+    if (timedOut || code === null) throw new Error(message);
+    throw new toolResult.InputError(message);
   }
   const durMatch = stderr.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
   const duration = durMatch ? (+durMatch[1] * 3600 + +durMatch[2] * 60 + parseFloat(durMatch[3])) : null;
@@ -757,6 +762,9 @@ function register(server) {
       try {
         const result = await convertVideoToGif(args);
         const bin = outputStore.emitBinaryOutput({ buffer: result.buffer, mimeType: result.mimeType, filename: result.filename });
+        // A failed store comes back as an error result; spreading only its content
+        // would drop isError and turn the failure into a success.
+        if (bin.isError) return bin;
         const meta = toolResult.ok(result.stats);
         return { content: [...meta.content, ...bin.content], structuredContent: meta.structuredContent };
       } catch (err) {

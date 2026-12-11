@@ -23,8 +23,9 @@ const { withThrottle } = require('../../utils/itunesThrottle');
 // lists (window.GOAI_STOREFRONTS), copied here since that file is a browser
 // global, not a requirable module. A code that isn't a live storefront just
 // returns zero results from Apple -- the source's own comment on this list
-// -- so this is used for normalizing/labelling input, not for rejecting an
-// unrecognized-but-well-formed code.
+// -- so appstore_compare_markets uses it for normalizing/labelling input and
+// still sends an unrecognized-but-well-formed code on to Apple. appstore_search
+// is the one place it also REFUSES an unknown country code (as invalid input).
 const STOREFRONTS = [
   ['AE', 'United Arab Emirates'], ['AF', 'Afghanistan'], ['AG', 'Antigua & Barbuda'], ['AI', 'Anguilla'],
   ['AL', 'Albania'], ['AM', 'Armenia'], ['AO', 'Angola'], ['AR', 'Argentina'],
@@ -350,6 +351,14 @@ function register(server) {
       },
     },
     async (args) => {
+      // A 2-letter code that is not a storefront in the list above can only be
+      // a typo or a guess: refuse it as the caller's input rather than send it
+      // to Apple and report Apple's rejection as a server failure.
+      if (!STOREFRONT_NAMES.has(args.country)) {
+        return toolResult.invalid(
+          `"${args.country}" is not an App Store storefront code. Use a 2-letter storefront code such as "US", "GB" or "JP".`
+        );
+      }
       try {
         const result = await searchStorefront(args);
         return toolResult.ok(result);

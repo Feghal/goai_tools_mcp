@@ -5,6 +5,7 @@ const sharp = require('sharp');
 const toolResult = require('../../utils/toolResult');
 const toolAnnotations = require('../../utils/toolAnnotations');
 const byteLimits = require('../../utils/byteLimits');
+const { looksLikeImage } = require('../../utils/imageSniff');
 const outputStore = require('../../utils/outputStore');
 
 // Ported from nginx/sites/goai/tools/compress.html's fitCanvas():
@@ -90,7 +91,15 @@ async function buildWorkingImage(buf, maxDimension) {
   // -- so reading it with the limit disabled is safe and lets us reject an
   // oversized image with a message that names the actual dimensions and the
   // actual limit, instead of libvips' bare "Input image exceeds pixel limit".
-  const originalMeta = await sharp(buf, { limitInputPixels: false }).metadata();
+  let originalMeta;
+  try {
+    originalMeta = await sharp(buf, { limitInputPixels: false }).metadata();
+  } catch (err) {
+    // Same message the caller always got. Not an image at all is the
+    // caller's input; an image libvips cannot read is ours and stays
+    // outcome=error.
+    throw looksLikeImage(buf) ? err : new toolResult.InputError(err.message);
+  }
   byteLimits.assertPixelBudget(originalMeta.width, originalMeta.height, 'image_compress');
 
   // sharpLimits() then replaces libvips' own default limitInputPixels of
@@ -287,6 +296,9 @@ function register(server) {
       try {
         const result = await compressImage(args);
         const bin = outputStore.emitBinaryOutput({ buffer: result.buffer, mimeType: result.mimeType, filename: result.filename });
+        // A failed store comes back as an error result; spreading only its content
+        // would drop isError and turn the failure into a success.
+        if (bin.isError) return bin;
         const meta = toolResult.ok(result.stats);
         return { content: [...meta.content, ...bin.content], structuredContent: meta.structuredContent };
       } catch (err) {

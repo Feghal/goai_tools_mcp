@@ -6,19 +6,25 @@
 //
 // Every HTTP request to this service looks identical from the outside
 // (POST /mcp), unlike a REST API with one path per capability, and so does
-// every response: a tool that failed still answers 200. Both the tool name
-// and its verdict therefore come from inside the JSON-RPC body, which
-// server.js reads and stashes on the request object (req.mcpToolName /
-// req.mcpToolOutcome, ok|error|invalid — the latter from the result's isError
-// flag and error-kind marker; see watchToolOutcome in server.js) before the
-// response finishes. This logger reads whatever is there, defaulting to '-'
-// for the health check and any request that never reached a tool call.
+// every response: a tool that failed still answers 200. The tool name comes
+// from the JSON-RPC body, which server.js reads and stashes on the request
+// (req.mcpToolName). The verdict, req.mcpToolOutcome (ok|error|invalid), is
+// recorded by the registerTool wrapper in controllers/mcpController.js from
+// what the handler actually returned. It is never read back out of the
+// response bytes, which contain caller-controlled text. This logger reads
+// whatever is there, defaulting to '-' for the health check and any request
+// that never reached a tool call.
 function accessLog(req, res, next) {
   res.on('finish', () => {
     const userId = req.headers['x-user-id'];
     const user = typeof userId === 'string' && userId.trim() ? userId.trim() : '-';
     const tool = req.mcpToolName || '-';
-    const outcome = req.mcpToolName ? req.mcpToolOutcome || (req.mcpToolOk ? 'ok' : 'error') : '-';
+    // No recorded outcome means no handler ran: the SDK refused the call
+    // itself, either an unknown tool or arguments that fail the input schema.
+    // Both are the caller's doing, so invalid. The exception is a response
+    // that is an HTTP error, or a controller that failed outright: ours.
+    const failedOutright = res.statusCode >= 400 || req.mcpToolFailed === true;
+    const outcome = req.mcpToolName ? req.mcpToolOutcome || (failedOutright ? 'error' : 'invalid') : '-';
     const line = `${res.statusCode} ${req.method} ${req.path} tool=${tool} outcome=${outcome} ip=${req.ip} user=${user}`;
     console.log(line);
   });

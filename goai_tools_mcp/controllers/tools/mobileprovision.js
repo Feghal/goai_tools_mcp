@@ -35,7 +35,12 @@ const MAX_PLIST_CHARS = 2 * 1000 * 1000;
 // Apple's own plists nest a handful of levels deep.
 const MAX_PLIST_DEPTH = 100;
 
-class PlistTooDeepError extends toolResult.InputError {}
+class PlistTooDeepError extends toolResult.InputError {
+  constructor(message) {
+    super(message);
+    this.name = 'Error'; // unchanged from when this was an empty subclass of Error
+  }
+}
 
 // Source: `extractPlist(bytes)`. Decodes with a non-fatal UTF-8 TextDecoder
 // (exactly like the browser source) so binary CMS bytes surrounding the
@@ -355,6 +360,7 @@ module.exports = {
   register,
   toolCount: 1,
   inspectMobileprovision,
+  PlistTooDeepError,
   MAX_PLIST_CHARS,
   MAX_PLIST_DEPTH,
 };

@@ -315,10 +315,12 @@ function register(server) {
         if (produced.length > 1 && bundleAsZip) {
           const zipBuf = zipUtil.zip(produced.map((r) => ({ name: r.outputFilename, data: r.buffer })));
           const bin = outputStore.emitBinaryOutput({ buffer: zipBuf, mimeType: 'application/zip', filename: 'converted.zip' });
+          if (bin.isError) return bin; // a failed store must not become a success
           binContent = bin.content;
         } else {
           for (const r of produced) {
             const bin = outputStore.emitBinaryOutput({ buffer: r.buffer, mimeType: r.mimeType, filename: r.outputFilename });
+            if (bin.isError) return bin; // a failed store must not become a success
             binContent = binContent.concat(bin.content);
           }
         }

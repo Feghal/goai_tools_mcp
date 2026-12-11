@@ -598,6 +598,9 @@ function register(server) {
           mimeType: 'image/png',
           filename: `app-store-qr-${result.appId}.png`,
         });
+        // A failed store comes back as an error result; spreading only its content
+        // would drop isError and turn the failure into a success.
+        if (bin.isError) return bin;
         return { content: [...meta.content, ...bin.content], structuredContent: meta.structuredContent };
       } catch (err) {
         return toolResult.fromError(err);

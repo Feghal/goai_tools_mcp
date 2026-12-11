@@ -19,6 +19,7 @@ const { createCanvas, loadImage } = require('@napi-rs/canvas');
 const toolResult = require('../../utils/toolResult');
 const toolAnnotations = require('../../utils/toolAnnotations');
 const byteLimits = require('../../utils/byteLimits');
+const { looksLikeImage } = require('../../utils/imageSniff');
 const outputStore = require('../../utils/outputStore');
 
 // ---- hex colour handling ---------------------------------------------------
@@ -205,11 +206,16 @@ async function generateFaviconSet(input) {
   const maskable = input.maskablePadding !== false;
 
   let source;
+  let raw;
   try {
-    const raw = byteLimits.decode(input.imageBase64);
+    raw = byteLimits.decode(input.imageBase64);
     source = await loadImage(raw);
   } catch (err) {
-    return { error: `That file could not be read as an image (${err.message}).` };
+    // `invalid` says whose fault it was: an oversized input, or bytes that
+    // are not an image at all, are the caller's; an image the decoder cannot
+    // handle is not, and stays outcome=error.
+    const invalid = err instanceof toolResult.InputError || !looksLikeImage(raw);
+    return { error: `That file could not be read as an image (${err.message}).`, invalid };
   }
 
   // square() below allocates a max(w,h) x max(w,h) canvas, so the cost is
@@ -222,7 +228,7 @@ async function generateFaviconSet(input) {
     byteLimits.assertSquarableSide(source.width, source.height, 'generate_favicon_set');
     byteLimits.assertPixelBudget(source.width, source.height, 'generate_favicon_set');
   } catch (err) {
-    return { error: err.message };
+    return { error: err.message, invalid: true };
   }
 
   const base = square(source);
@@ -372,7 +378,7 @@ function register(server) {
     async (args) => {
       try {
         const result = await generateFaviconSet(args);
-        if (result.error) return toolResult.invalid(result.error);
+        if (result.error) return result.invalid ? toolResult.invalid(result.error) : toolResult.fail(result.error);
 
         const meta = toolResult.ok({
           manifest: result.manifest,
@@ -390,6 +396,7 @@ function register(server) {
         let binContent = [];
         for (const f of result.files) {
           const bin = outputStore.emitBinaryOutput({ buffer: f.data, mimeType: f.mimeType, filename: f.name });
+          if (bin.isError) return bin; // a failed store must not become a success
           binContent = binContent.concat(bin.content);
         }
 

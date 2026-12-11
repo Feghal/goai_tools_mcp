@@ -5,6 +5,7 @@ const { createCanvas, loadImage } = require('@napi-rs/canvas');
 const toolResult = require('../../utils/toolResult');
 const toolAnnotations = require('../../utils/toolAnnotations');
 const byteLimits = require('../../utils/byteLimits');
+const { looksLikeImage } = require('../../utils/imageSniff');
 const outputStore = require('../../utils/outputStore');
 const { zip } = require('../../utils/zip');
 const { FONTS, fontByName } = require('../../utils/fonts');
@@ -459,9 +460,11 @@ function padColour(img) {
 // what was measured, what it measured, what the ceiling is, and — the part
 // that matters to an agent caller — how to split the work so it fits.
 function tooLarge(what, actual, limit, unit, advice) {
-  return new toolResult.InputError(
+  const err = new toolResult.InputError(
     `render_app_store_screenshot limit exceeded: ${what} = ${actual} ${unit}, limit ${limit} ${unit}. ${advice}`
   );
+  err.name = 'Error'; // unchanged from when this was a plain Error
+  return err;
 }
 
 // ---- one JSON description -> N PNGs ---------------------------------------
@@ -558,7 +561,10 @@ async function renderScreenshots(input) {
     try {
       img = await loadImage(buf);
     } catch (e) {
-      throw new toolResult.InputError(`pages[${j}].imageBase64 is not a decodable image: ${e.message}`);
+      const message = `pages[${j}].imageBase64 is not a decodable image: ${e.message}`;
+      // Not an image at all is the caller's input; an image the decoder
+      // cannot handle is the library's problem and stays outcome=error.
+      throw looksLikeImage(buf) ? new Error(message) : new toolResult.InputError(message);
     }
     const w = img.width, h = img.height;
     try {
@@ -787,6 +793,7 @@ function register(server) {
             mimeType: 'image/png',
             filename: 'screenshot-' + only.width + 'x' + only.height + '.png',
           });
+          if (bin.isError) return bin; // a failed store must not become a success
           return { content: [...metaResult.content, ...bin.content], structuredContent: metaResult.structuredContent };
         }
 
@@ -801,6 +808,7 @@ function register(server) {
         });
         const zipBuf = zip(files);
         const bin = outputStore.emitBinaryOutput({ buffer: zipBuf, mimeType: 'application/zip', filename: 'app-store-screenshots.zip' });
+        if (bin.isError) return bin; // a failed store must not become a success
         return { content: [...metaResult.content, ...bin.content], structuredContent: metaResult.structuredContent };
       } catch (err) {
         return toolResult.fromError(err);

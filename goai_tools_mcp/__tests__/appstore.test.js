@@ -153,6 +153,21 @@ describe('appstore_search against a mocked fetch (real captured fixture)', () =>
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
+  test('an unknown storefront country is refused as invalid input without calling fetch', async () => {
+    global.fetch = jest.fn(() => {
+      throw new Error('fetch should not have been called');
+    });
+    const server = makeFakeServer();
+    appstore.register(server);
+
+    const res = await server.tools.appstore_search.handler({ term: 'anything', country: 'ZZ', entity: 'software' });
+
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toMatch(/ZZ/);
+    expect(res._meta).toEqual({ 'goai/errorKind': 'invalid_input' });
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
   test('reports a clear failure when Apple responds with a non-OK status', async () => {
     global.fetch = jest.fn(() => Promise.resolve({ ok: false, status: 403, json: () => Promise.resolve({}) }));
 

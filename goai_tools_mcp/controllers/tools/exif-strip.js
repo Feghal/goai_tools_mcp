@@ -18,6 +18,7 @@ const { z } = require('zod');
 const toolResult = require('../../utils/toolResult');
 const toolAnnotations = require('../../utils/toolAnnotations');
 const byteLimits = require('../../utils/byteLimits');
+const { looksLikeImage } = require('../../utils/imageSniff');
 const outputStore = require('../../utils/outputStore');
 
 // ---- TIFF/EXIF reader (verbatim port of TYPE_SIZE / reader / readValue /
@@ -403,17 +404,21 @@ function analyzeAndStripImage({ image_base64: imageBase64, filename, include_cle
   try {
     bytes = byteLimits.decode(imageBase64);
   } catch (err) {
-    return { fail: err.message };
+    // byteLimits.decode only throws for an oversized input: the caller's.
+    return { fail: err.message, invalid: err instanceof toolResult.InputError };
   }
   const wantCleaned = includeCleanedImage !== false;
   let result;
   try {
     result = stripMetadata(bytes, filename, wantCleaned);
   } catch (err) {
-    return { fail: 'That file could not be read as an image.' };
+    // The walker threw on something that starts like a JPEG/PNG: that is not
+    // provably the caller's input, so it stays outcome=error. Bytes with no
+    // image signature at all are.
+    return { fail: 'That file could not be read as an image.', invalid: !looksLikeImage(bytes) };
   }
   if (result.unrecognized) {
-    return { fail: 'That file is not a JPEG or a PNG.' };
+    return { fail: 'That file is not a JPEG or a PNG.', invalid: true };
   }
   return result;
 }
@@ -502,7 +507,7 @@ function register(server) {
     async (args) => {
       try {
         const result = analyzeAndStripImage(args);
-        if (result.fail) return toolResult.invalid(result.fail);
+        if (result.fail) return result.invalid ? toolResult.invalid(result.fail) : toolResult.fail(result.fail);
         const metaResult = toolResult.ok(result.report);
         if (result.cleanedBuffer) {
           const binResult = outputStore.emitBinaryOutput({
@@ -510,6 +515,7 @@ function register(server) {
             mimeType: result.mimeType,
             filename: result.filename,
           });
+          if (binResult.isError) return binResult; // a failed store must not become a success
           return { content: [...metaResult.content, ...binResult.content], structuredContent: metaResult.structuredContent };
         }
         return metaResult;

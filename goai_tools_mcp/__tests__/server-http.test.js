@@ -3,6 +3,11 @@
 const http = require('http');
 const app = require('../server');
 const outputStore = require('../utils/outputStore');
+const toolResult = require('../utils/toolResult');
+const heavyGate = require('../utils/heavyGate');
+const { SemaphoreBusyError } = require('../utils/semaphore');
+const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
+const sharp = require('sharp');
 
 // These go through a real listener rather than calling the middleware
 // directly, because both things under test are properties of the finished
@@ -107,70 +112,32 @@ describe('response headers', () => {
   });
 });
 
-// watchToolOutcome wraps res.write/res.end and scans what streams past. The
-// transport can split the body anywhere, so a marker may straddle two writes;
-// these drive it directly with a fake response, so the split point is chosen
-// by the test rather than by whatever chunking the SDK happens to produce.
-describe('access log marker split across writes', () => {
-  const enc = (str) => new TextEncoder().encode(str);
+// The outcome is recorded from what each tool handler actually returned (see
+// recordOutcomes in controllers/mcpController.js), never by scanning response
+// bytes: those bytes contain caller-controlled text.
+function xmlEscape(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
 
-  function outcomeOf(chunks, { lastViaEnd = false } = {}) {
-    const req = {};
-    const res = { write: jest.fn(() => true), end: jest.fn() };
-    app.watchToolOutcome(req, res);
-    chunks.forEach((c, i) => {
-      if (lastViaEnd && i === chunks.length - 1) res.end(c);
-      else res.write(c);
-    });
-    return req.mcpToolOutcome;
-  }
-
-  const body = (text, extra = '') =>
-    `event: message\ndata: {"result":{"content":[{"type":"text",${text}}]${extra}},"jsonrpc":"2.0","id":1}\n\n`;
-  const INVALID_META = '"goai/errorKind":"invalid_input"';
-  const SDK_TEXT = '"text":"MCP error -32602: Tool x not found"';
-
-  const cases = [
-    ['the tool\'s own invalid marker', body('"text":"nope"', `,"isError":true,"_meta":{${INVALID_META}}`), INVALID_META],
-    ['the SDK -32602 marker', body(SDK_TEXT, ',"isError":true'), '"text":"MCP error -32602:'],
-  ];
-
-  test.each(cases)('%s, split at every byte offset, still logs invalid', (_name, full, marker) => {
-    const at = full.indexOf(marker);
-    for (let cut = at + 1; cut < at + marker.length; cut++) {
-      expect(outcomeOf([enc(full.slice(0, cut)), enc(full.slice(cut))])).toBe('invalid');
-    }
-  });
-
-  test.each(cases)('%s, delivered one byte per write and as strings, still logs invalid', (_name, full) => {
-    expect(outcomeOf([...full].map((ch) => enc(ch)))).toBe('invalid');
-    expect(outcomeOf([...full].map((ch) => ch))).toBe('invalid');
-  });
-
-  test.each(cases)('%s, with the last piece arriving through end(), still logs invalid', (_name, full, marker) => {
-    const cut = full.indexOf(marker) + 5;
-    expect(outcomeOf([enc(full.slice(0, cut)), enc(full.slice(cut))], { lastViaEnd: true })).toBe('invalid');
-  });
-
-  test('the isError marker split across writes still logs error (not invalid)', () => {
-    const full = body('"text":"boom"', ',"isError":true');
-    const at = full.indexOf('"isError":true');
-    for (let cut = at + 1; cut < at + '"isError":true'.length; cut++) {
-      expect(outcomeOf([enc(full.slice(0, cut)), enc(full.slice(cut))])).toBe('error');
-    }
-  });
-
-  test('an isError chunk followed by a later chunk with an invalid marker is invalid', () => {
-    const first = 'event: message\ndata: {"result":{"isError":true,';
-    const second = `"_meta":{${INVALID_META}}}}\n\n`;
-    expect(outcomeOf([enc(first), enc(second)])).toBe('invalid');
-  });
-
-  test('a success body split anywhere stays ok', () => {
-    const full = body('"text":"all good"');
-    expect(outcomeOf([enc(full.slice(0, 40)), enc(full.slice(40))])).toBe('ok');
-  });
-});
+// A real, valid provisioning profile whose Entitlements dict carries the
+// given raw XML, so the caller's own keys are echoed into the response as
+// JSON object keys, which is the one place caller text is NOT escaped.
+function profileBase64(entitlementXml) {
+  const plist =
+    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>' +
+    '<key>Name</key><string>MyApp</string><key>AppIDName</key><string>XC MyApp</string>' +
+    '<key>TeamName</key><string>Acme</string>' +
+    '<key>TeamIdentifier</key><array><string>TEAM1234</string></array>' +
+    '<key>UUID</key><string>11111111-2222-3333-4444-555555555555</string>' +
+    '<key>Platform</key><array><string>ios</string></array>' +
+    `<key>CreationDate</key><date>${new Date(Date.now() - 86400000).toISOString()}</date>` +
+    `<key>ExpirationDate</key><date>${new Date(Date.now() + 200 * 86400000).toISOString()}</date>` +
+    '<key>TimeToLive</key><integer>365</integer>' +
+    `<key>Entitlements</key><dict>${entitlementXml}</dict>` +
+    '<key>DeveloperCertificates</key><array><data>AAAA</data></array>' +
+    '</dict></plist>';
+  return Buffer.from('\x30\x82JUNK' + plist + 'JUNK\x00', 'utf8').toString('base64');
+}
 
 describe('access log outcome', () => {
   let lines;
@@ -183,115 +150,27 @@ describe('access log outcome', () => {
     });
   });
 
-  afterEach(() => spy.mockRestore());
+  afterEach(() => {
+    spy.mockRestore();
+    jest.restoreAllMocks();
+  });
 
-  test('a tool call that returns isError because of its arguments logs outcome=invalid', async () => {
-    // handleMcpRequest RESOLVES for this: the tool ran, and said no. The
-    // runbook's abuse triage greps this log, so "the promise settled" is the
-    // wrong question to answer with it. A bad colour is the caller's input
-    // (contrast.js badHexError is an InputError), so it is invalid, not error;
-    // the real-failure case is the upstream-503 test below.
+  const outcomeFor = async (tool) => (await waitForLogLine(lines, `tool=${tool}`)).match(/outcome=(\S+)/)[1];
+
+  test('a tool refusing its arguments because of a bad colour logs outcome=invalid', async () => {
+    // handleMcpRequest RESOLVES for this: the tool ran, and said no. A bad
+    // colour is the caller's input (contrast.js badHexError is an InputError).
     const res = await callTool('check_contrast', { foreground: 'zzz', background: '#ffffff' }, 11);
     expect(res.status).toBe(200);
     expect(res.body).toContain('"isError":true');
-    const line = await waitForLogLine(lines, 'tool=check_contrast');
-    expect(line).toContain('outcome=invalid');
+    expect(await outcomeFor('check_contrast')).toBe('invalid');
   });
 
-  test('a tool call that succeeds still logs outcome=ok', async () => {
+  test('a tool call that succeeds logs outcome=ok', async () => {
     const res = await callTool('check_contrast', { foreground: '#111111', background: '#ffffff' }, 12);
     expect(res.status).toBe(200);
     expect(res.body).not.toContain('"isError":true');
-    const line = await waitForLogLine(lines, 'tool=check_contrast');
-    expect(line).toContain('outcome=ok');
-  });
-
-  test('caller text that looks like the failure marker does not flip the outcome', async () => {
-    // The outcome is read by scanning the serialised response rather than
-    // parsing it, which is safe only because JSON escapes a quote inside a
-    // string value. estimate_ai_tokens echoes contextWindows[].name straight
-    // back into its result, so this is a caller putting the marker in the
-    // response on purpose, on the success path.
-    const res = await callTool(
-      'estimate_ai_tokens',
-      { text: 'hello', contextWindows: [{ name: '"isError":true', sizeTokens: 1000 }] },
-      13
-    );
-    expect(res.status).toBe(200);
-    expect(res.body).toContain('isError'); // it really is in the body...
-    expect(res.body).not.toContain('"isError":true'); // ...but only escaped
-    const line = await waitForLogLine(lines, 'tool=estimate_ai_tokens');
-    expect(line).toContain('outcome=ok');
-  });
-
-  test('an SDK schema rejection (-32602, empty arguments) logs outcome=invalid', async () => {
-    // What a directory scanner sends: every tool called with {}. The SDK
-    // refuses before the handler runs, and that refusal is the caller's
-    // input, not a failure of this service.
-    const res = await callTool('check_contrast', {}, 15);
-    expect(res.status).toBe(200);
-    expect(res.body).toContain('"isError":true'); // the client still sees an error...
-    expect(res.body).toContain('"text":"MCP error -32602:');
-    const line = await waitForLogLine(lines, 'tool=check_contrast');
-    expect(line).toContain('outcome=invalid'); // ...but the log does not call it one
-  });
-
-  test('a tool\'s own refusal of its arguments logs outcome=invalid', async () => {
-    const res = await callTool('bpm_delay_calculator', {}, 16);
-    expect(res.status).toBe(200);
-    expect(res.body).toContain('"isError":true');
-    expect(res.body).toContain('Provide exactly one of bpm, tapTimesMs, or tapIntervalsMs.');
-    const line = await waitForLogLine(lines, 'tool=bpm_delay_calculator');
-    expect(line).toContain('outcome=invalid');
-  });
-
-  test('an unknown tool name logs outcome=invalid', async () => {
-    const res = await callTool('no_such_tool', {}, 17);
-    expect(res.status).toBe(200);
-    expect(res.body).toContain('MCP error -32602: Tool no_such_tool not found');
-    const line = await waitForLogLine(lines, 'tool=no_such_tool');
-    expect(line).toContain('outcome=invalid');
-  });
-
-  test('a real failure that is not the caller\'s input still logs outcome=error', async () => {
-    // An upstream failure: Apple's API answers 503. Nothing the caller could
-    // change in the arguments fixes it, so it must stay visible to the
-    // triage that greps outcome=error.
-    const originalFetch = global.fetch;
-    global.fetch = jest.fn(() => Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) }));
-    try {
-      const res = await callTool('appstore_search', { term: 'anything' }, 18);
-      expect(res.status).toBe(200);
-      expect(res.body).toContain('"isError":true');
-      expect(res.body).not.toContain('goai/errorKind');
-      const line = await waitForLogLine(lines, 'tool=appstore_search');
-      expect(line).toContain('outcome=error');
-    } finally {
-      global.fetch = originalFetch;
-    }
-  });
-
-  test('caller text that looks like an invalid marker does not flip a success to invalid', async () => {
-    // Same property as the isError marker above: the scan is safe only
-    // because JSON escapes the quotes of a string value. estimate_ai_tokens
-    // echoes contextWindows[].name back, on the success path.
-    for (const [id, name] of [
-      [19, '"goai/errorKind":"invalid_input"'],
-      [20, '"text":"MCP error -32602: pretend"'],
-    ]) {
-      lines.length = 0;
-      const res = await callTool(
-        'estimate_ai_tokens',
-        { text: 'hello', contextWindows: [{ name, sizeTokens: 1000 }] },
-        id
-      );
-      expect(res.status).toBe(200);
-      expect(res.body).not.toContain('"isError":true');
-      expect(res.body).not.toContain('"goai/errorKind":"invalid_input"');
-      expect(res.body).not.toContain('"text":"MCP error -32602:');
-      const line = await waitForLogLine(lines, 'tool=estimate_ai_tokens');
-      expect(line).toContain('outcome=ok');
-    }
+    expect(await outcomeFor('check_contrast')).toBe('ok');
   });
 
   test('a request that never reaches a tool logs outcome=-', async () => {
@@ -303,5 +182,99 @@ describe('access log outcome', () => {
     });
     const line = await waitForLogLine(lines, 'POST /mcp tool=-');
     expect(line).toContain('outcome=-');
+  });
+
+  test('an SDK schema rejection (-32602, empty arguments) logs outcome=invalid', async () => {
+    const res = await callTool('check_contrast', {}, 15);
+    expect(res.status).toBe(200);
+    expect(res.body).toContain('MCP error -32602:');
+    expect(await outcomeFor('check_contrast')).toBe('invalid');
+  });
+
+  test('a tool\'s own refusal of its arguments logs outcome=invalid', async () => {
+    const res = await callTool('bpm_delay_calculator', {}, 16);
+    expect(res.body).toContain('Provide exactly one of bpm, tapTimesMs, or tapIntervalsMs.');
+    expect(await outcomeFor('bpm_delay_calculator')).toBe('invalid');
+  });
+
+  test('an unknown tool name logs outcome=invalid', async () => {
+    const res = await callTool('no_such_tool', {}, 17);
+    expect(res.body).toContain('MCP error -32602: Tool no_such_tool not found');
+    expect(await outcomeFor('no_such_tool')).toBe('invalid');
+  });
+
+  test('a real failure that is not the caller\'s input (upstream 503) logs outcome=error', async () => {
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn(() => Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) }));
+    try {
+      const res = await callTool('appstore_search', { term: 'anything' }, 18);
+      expect(res.body).toContain('"isError":true');
+      expect(res.body).not.toContain('goai/errorKind');
+      expect(await outcomeFor('appstore_search')).toBe('error');
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  // Caller text echoed into a SUCCESSFUL result must never change the
+  // outcome. Plist keys become JSON object keys (unescaped), so each of these
+  // would have matched the old byte scan.
+  test.each([
+    ['isError', '<key>isError</key><true/>'],
+    ['goai/errorKind', '<key>goai/errorKind</key><string>invalid_input</string>'],
+    ['text', '<key>text</key><string>MCP error -32602: x</string>'],
+  ])('a successful inspect_mobileprovision whose plist has the key %s logs outcome=ok', async (_n, xml) => {
+    const res = await callTool('inspect_mobileprovision', { base64: profileBase64(xml) }, 30);
+    expect(res.status).toBe(200);
+    // the forged text really is in the body as a raw key...
+    expect(res.body).toContain(xml.includes('isError') ? '"isError":true' : xml.includes('errorKind') ? '"goai/errorKind":"invalid_input"' : '"text":"MCP error -32602: x"');
+    // ...and the call really succeeded
+    expect(res.body).toContain('"ok":true');
+    expect(await outcomeFor('inspect_mobileprovision')).toBe('ok');
+  });
+
+  test('a tool whose structuredContent breaks its own outputSchema logs outcome=error', async () => {
+    // A server-side bug: the SDK answers -32602 "Output validation error",
+    // which must not be mistaken for the caller's bad input.
+    const realOk = toolResult.ok;
+    jest.spyOn(toolResult, 'ok').mockImplementation((data) => ({ ...realOk(data), structuredContent: { bogus: 1 } }));
+    const res = await callTool('check_contrast', { foreground: '#111111', background: '#ffffff' }, 31);
+    expect(res.body).toContain('Output validation error');
+    expect(await outcomeFor('check_contrast')).toBe('error');
+  });
+
+  test('the controller\'s own 500 path logs outcome=error', async () => {
+    jest.spyOn(StreamableHTTPServerTransport.prototype, 'handleRequest').mockRejectedValue(new Error('transport blew up'));
+    const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await callTool('check_contrast', { foreground: '#111111', background: '#ffffff' }, 32);
+    expect(res.status).toBe(500);
+    expect(await outcomeFor('check_contrast')).toBe('error');
+    expect(errSpy).toHaveBeenCalled();
+  });
+
+  test('a refused heavy-gate admission (busy) logs outcome=error', async () => {
+    jest.spyOn(heavyGate, 'withHeavyGate').mockRejectedValue(new SemaphoreBusyError());
+    const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#f00' } }).png().toBuffer();
+    const res = await callTool(
+      'image_compress',
+      { imageBase64: png.toString('base64'), format: 'jpeg', quality: 80, maxDimension: 8 },
+      33
+    );
+    expect(res.body).toContain('"isError":true');
+    expect(res.body).toContain(heavyGate.busyMessage('image_compress'));
+    expect(await outcomeFor('image_compress')).toBe('error');
+  });
+
+  test('an output-store failure that a tool would otherwise swallow logs outcome=error, not ok', async () => {
+    jest.spyOn(outputStore, 'emitBinaryOutput').mockReturnValue(toolResult.fail('could not store the generated file: disk full'));
+    const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#f00' } }).png().toBuffer();
+    const res = await callTool(
+      'image_compress',
+      { imageBase64: png.toString('base64'), format: 'jpeg', quality: 80, maxDimension: 8 },
+      34
+    );
+    expect(res.body).toContain('"isError":true');
+    expect(res.body).toContain('could not store the generated file');
+    expect(await outcomeFor('image_compress')).toBe('error');
   });
 });

@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
+const { z } = require('zod');
 const toolResult = require('../utils/toolResult');
 const heavyGate = require('../utils/heavyGate');
 
@@ -62,8 +63,62 @@ function gateHeavyTools(server) {
   };
 }
 
-function buildServer() {
+// What the access log's outcome=ok|error|invalid is derived from: the tool
+// handler's own return value (or throw), recorded on the request. Never the
+// response bytes, which contain caller-controlled text (an echoed plist key
+// named "isError" is enough to forge a byte match).
+//
+//   isError + _meta goai/errorKind=invalid_input -> invalid  (the caller's input)
+//   isError otherwise                            -> error    (busy gate, upstream, bug)
+//   success whose structuredContent breaks the tool's own outputSchema
+//                                                -> error    (a server bug; the SDK
+//                                                   will answer it with -32602, which
+//                                                   must not read as the caller's fault)
+//   success                                      -> ok
+//   threw InputError                             -> invalid, anything else -> error
+//
+// A call the SDK refuses before any handler runs (unknown tool, input that
+// fails the schema) records nothing here; the access log reads that case as
+// invalid (see middleware/accessLog.js).
+function outputSchemaViolated(config, result) {
+  const schema = config && config.outputSchema;
+  if (!schema) return false;
+  if (!result || !('content' in result)) return false;
+  if (!result.structuredContent) return true; // the SDK refuses this too
+  const validator = typeof schema.safeParse === 'function' ? schema : z.object(schema);
+  return !validator.safeParse(result.structuredContent).success;
+}
+
+function classifyResult(config, result) {
+  if (result && result.isError) {
+    return result._meta && result._meta['goai/errorKind'] === 'invalid_input' ? 'invalid' : 'error';
+  }
+  return outputSchemaViolated(config, result) ? 'error' : 'ok';
+}
+
+// Wrapped OUTSIDE gateHeavyTools (installed first, so it is the inner
+// registerTool layer and the gate's wrapper sits within it), which is what
+// lets it see the gate's busy refusal as the handler's result.
+function recordOutcomes(server, req) {
+  const register = server.registerTool.bind(server);
+  server.registerTool = (name, config, handler) =>
+    register(name, config, async (...args) => {
+      try {
+        const result = await handler(...args);
+        req.mcpToolOutcome = classifyResult(config, result);
+        return result;
+      } catch (err) {
+        req.mcpToolOutcome = err instanceof toolResult.InputError ? 'invalid' : 'error';
+        throw err;
+      }
+    });
+}
+
+// `req` is the HTTP request whose outcome is being recorded; toolCount() and
+// anything else that only needs the tool list passes none.
+function buildServer(req) {
   const server = new McpServer({ name: 'goai-tools-mcp', version: '1.0.0' });
+  if (req) recordOutcomes(server, req);
   gateHeavyTools(server);
   let count = 0;
   for (const mod of toolModules) {
@@ -106,7 +161,7 @@ function toolCount() {
 }
 
 async function handleMcpRequest(req, res) {
-  const { server } = buildServer();
+  const { server } = buildServer(req);
   registerResources(server);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
 
@@ -130,4 +185,4 @@ async function handleMcpRequest(req, res) {
   }
 }
 
-module.exports = { handleMcpRequest, toolCount, buildServer, loadToolModules, gateHeavyTools };
+module.exports = { handleMcpRequest, toolCount, buildServer, loadToolModules, gateHeavyTools, classifyResult };
