@@ -35,7 +35,7 @@ const MAX_PLIST_CHARS = 2 * 1000 * 1000;
 // Apple's own plists nest a handful of levels deep.
 const MAX_PLIST_DEPTH = 100;
 
-class PlistTooDeepError extends Error {}
+class PlistTooDeepError extends toolResult.InputError {}
 
 // Source: `extractPlist(bytes)`. Decodes with a non-fatal UTF-8 TextDecoder
 // (exactly like the browser source) so binary CMS bytes surrounding the

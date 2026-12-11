@@ -103,7 +103,12 @@ const MAX_TEXT_INPUT_CHARS = Number(process.env.MAX_TEXT_INPUT_CHARS) || 1000000
 // amplification vector rather than a feature.
 const MAX_SHORT_TEXT_CHARS = 512;
 
-class InputTooLargeError extends Error {
+// Both size errors below are the caller's input being too big, so they are
+// InputErrors: toolResult.fromError() reports them as invalid_input (and the
+// access log as outcome=invalid) while name, message and fields are unchanged.
+const { InputError } = require('./toolResult');
+
+class InputTooLargeError extends InputError {
   constructor(actualBytes, limitBytes) {
     super(`input is ${actualBytes} bytes, over the ${limitBytes} byte limit`);
     this.name = 'InputTooLargeError';
@@ -115,7 +120,7 @@ class InputTooLargeError extends Error {
 // Raised when a file decodes (or would decode) to more pixels than the
 // container can hold, which is a different failure from "the file is big" --
 // the file is usually tiny. Kept distinct so a caller can tell the two apart.
-class ImageTooLargeError extends Error {
+class ImageTooLargeError extends InputError {
   constructor(message) {
     super(message);
     this.name = 'ImageTooLargeError';

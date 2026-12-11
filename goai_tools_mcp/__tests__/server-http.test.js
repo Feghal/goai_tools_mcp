@@ -107,6 +107,71 @@ describe('response headers', () => {
   });
 });
 
+// watchToolOutcome wraps res.write/res.end and scans what streams past. The
+// transport can split the body anywhere, so a marker may straddle two writes;
+// these drive it directly with a fake response, so the split point is chosen
+// by the test rather than by whatever chunking the SDK happens to produce.
+describe('access log marker split across writes', () => {
+  const enc = (str) => new TextEncoder().encode(str);
+
+  function outcomeOf(chunks, { lastViaEnd = false } = {}) {
+    const req = {};
+    const res = { write: jest.fn(() => true), end: jest.fn() };
+    app.watchToolOutcome(req, res);
+    chunks.forEach((c, i) => {
+      if (lastViaEnd && i === chunks.length - 1) res.end(c);
+      else res.write(c);
+    });
+    return req.mcpToolOutcome;
+  }
+
+  const body = (text, extra = '') =>
+    `event: message\ndata: {"result":{"content":[{"type":"text",${text}}]${extra}},"jsonrpc":"2.0","id":1}\n\n`;
+  const INVALID_META = '"goai/errorKind":"invalid_input"';
+  const SDK_TEXT = '"text":"MCP error -32602: Tool x not found"';
+
+  const cases = [
+    ['the tool\'s own invalid marker', body('"text":"nope"', `,"isError":true,"_meta":{${INVALID_META}}`), INVALID_META],
+    ['the SDK -32602 marker', body(SDK_TEXT, ',"isError":true'), '"text":"MCP error -32602:'],
+  ];
+
+  test.each(cases)('%s, split at every byte offset, still logs invalid', (_name, full, marker) => {
+    const at = full.indexOf(marker);
+    for (let cut = at + 1; cut < at + marker.length; cut++) {
+      expect(outcomeOf([enc(full.slice(0, cut)), enc(full.slice(cut))])).toBe('invalid');
+    }
+  });
+
+  test.each(cases)('%s, delivered one byte per write and as strings, still logs invalid', (_name, full) => {
+    expect(outcomeOf([...full].map((ch) => enc(ch)))).toBe('invalid');
+    expect(outcomeOf([...full].map((ch) => ch))).toBe('invalid');
+  });
+
+  test.each(cases)('%s, with the last piece arriving through end(), still logs invalid', (_name, full, marker) => {
+    const cut = full.indexOf(marker) + 5;
+    expect(outcomeOf([enc(full.slice(0, cut)), enc(full.slice(cut))], { lastViaEnd: true })).toBe('invalid');
+  });
+
+  test('the isError marker split across writes still logs error (not invalid)', () => {
+    const full = body('"text":"boom"', ',"isError":true');
+    const at = full.indexOf('"isError":true');
+    for (let cut = at + 1; cut < at + '"isError":true'.length; cut++) {
+      expect(outcomeOf([enc(full.slice(0, cut)), enc(full.slice(cut))])).toBe('error');
+    }
+  });
+
+  test('an isError chunk followed by a later chunk with an invalid marker is invalid', () => {
+    const first = 'event: message\ndata: {"result":{"isError":true,';
+    const second = `"_meta":{${INVALID_META}}}}\n\n`;
+    expect(outcomeOf([enc(first), enc(second)])).toBe('invalid');
+  });
+
+  test('a success body split anywhere stays ok', () => {
+    const full = body('"text":"all good"');
+    expect(outcomeOf([enc(full.slice(0, 40)), enc(full.slice(40))])).toBe('ok');
+  });
+});
+
 describe('access log outcome', () => {
   let lines;
   let spy;
@@ -120,15 +185,17 @@ describe('access log outcome', () => {
 
   afterEach(() => spy.mockRestore());
 
-  test('a tool call that returns isError logs outcome=error', async () => {
+  test('a tool call that returns isError because of its arguments logs outcome=invalid', async () => {
     // handleMcpRequest RESOLVES for this: the tool ran, and said no. The
     // runbook's abuse triage greps this log, so "the promise settled" is the
-    // wrong question to answer with it.
+    // wrong question to answer with it. A bad colour is the caller's input
+    // (contrast.js badHexError is an InputError), so it is invalid, not error;
+    // the real-failure case is the upstream-503 test below.
     const res = await callTool('check_contrast', { foreground: 'zzz', background: '#ffffff' }, 11);
     expect(res.status).toBe(200);
     expect(res.body).toContain('"isError":true');
     const line = await waitForLogLine(lines, 'tool=check_contrast');
-    expect(line).toContain('outcome=error');
+    expect(line).toContain('outcome=invalid');
   });
 
   test('a tool call that succeeds still logs outcome=ok', async () => {

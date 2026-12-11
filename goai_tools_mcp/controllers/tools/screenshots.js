@@ -459,7 +459,7 @@ function padColour(img) {
 // what was measured, what it measured, what the ceiling is, and — the part
 // that matters to an agent caller — how to split the work so it fits.
 function tooLarge(what, actual, limit, unit, advice) {
-  return new Error(
+  return new toolResult.InputError(
     `render_app_store_screenshot limit exceeded: ${what} = ${actual} ${unit}, limit ${limit} ${unit}. ${advice}`
   );
 }

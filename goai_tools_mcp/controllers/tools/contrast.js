@@ -120,7 +120,7 @@ const CASES = [
 ];
 
 function badHexError(field, value) {
-  return new Error(`${field}: "${value}" is not a colour this tool can read. Use a hex value like #1a2b3c.`);
+  return new toolResult.InputError(`${field}: "${value}" is not a colour this tool can read. Use a hex value like #1a2b3c.`);
 }
 
 function checkContrast({ foreground, background }) {

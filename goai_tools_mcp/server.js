@@ -215,4 +215,8 @@ if (require.main === module) {
   });
 }
 
+// Test seam: lets a test hand the scanner a fake response and choose where the
+// body is split across writes, which the real transport does not let it do.
+app.watchToolOutcome = watchToolOutcome;
+
 module.exports = app;
