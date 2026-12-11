@@ -190,8 +190,8 @@ describe('controllers/mcpController — gateHeavyTools()', () => {
     const second = await handlers.render_app_store_screenshot({});
 
     // isError:true is what an MCP client reads as "the tool ran and reported a
-    // problem" — and what server.js's access log scans for to record
-    // outcome=error. A thrown SemaphoreBusyError would have been neither.
+    // problem" — and what the outcome recorder in controllers/mcpController.js
+    // reads to record outcome=error. A thrown SemaphoreBusyError would have been neither.
     expect(second.isError).toBe(true);
     expect(second.content[0].text).toMatch(/render_app_store_screenshot is temporarily unavailable/);
     expect(second.content[0].text).toMatch(/retry it in about 30 seconds/);

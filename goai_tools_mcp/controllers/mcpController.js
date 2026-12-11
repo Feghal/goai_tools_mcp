@@ -41,8 +41,8 @@ const toolModules = loadToolModules();
 // (`text/event-stream`, negotiated per request), so a gate wrapped around
 // the transport would have to hand-roll that framing, while a gate wrapped
 // around the handler lets the SDK produce exactly the envelope every other
-// answer uses — which is also what makes server.js's access log record it as
-// outcome=error rather than a silent success.
+// answer uses — which is also what lets the outcome recorder below see it as
+// an isError result and log it as outcome=error rather than a silent success.
 function gateHeavyTools(server) {
   const register = server.registerTool.bind(server);
   server.registerTool = (name, config, handler) => {
@@ -90,7 +90,10 @@ function outputSchemaViolated(config, result) {
 }
 
 function classifyResult(config, result) {
-  if (result && result.isError) {
+  // No result at all (undefined, null, a string...) is a tool bug: the SDK
+  // cannot build a valid answer from it.
+  if (result === null || typeof result !== 'object') return 'error';
+  if (result.isError) {
     return result._meta && result._meta['goai/errorKind'] === 'invalid_input' ? 'invalid' : 'error';
   }
   return outputSchemaViolated(config, result) ? 'error' : 'ok';
@@ -103,14 +106,22 @@ function recordOutcomes(server, req) {
   const register = server.registerTool.bind(server);
   server.registerTool = (name, config, handler) =>
     register(name, config, async (...args) => {
+      let result;
       try {
-        const result = await handler(...args);
-        req.mcpToolOutcome = classifyResult(config, result);
-        return result;
+        result = await handler(...args);
       } catch (err) {
         req.mcpToolOutcome = err instanceof toolResult.InputError ? 'invalid' : 'error';
         throw err;
       }
+      // This is only an observer: whatever happens while classifying, the
+      // handler's own result goes back to the SDK untouched, so a good call
+      // can never become a client-visible failure because of the access log.
+      try {
+        req.mcpToolOutcome = classifyResult(config, result);
+      } catch (_err) {
+        req.mcpToolOutcome = 'error';
+      }
+      return result;
     });
 }
 
@@ -185,4 +196,4 @@ async function handleMcpRequest(req, res) {
   }
 }
 
-module.exports = { handleMcpRequest, toolCount, buildServer, loadToolModules, gateHeavyTools, classifyResult };
+module.exports = { handleMcpRequest, toolCount, buildServer, loadToolModules, gateHeavyTools, classifyResult, recordOutcomes };

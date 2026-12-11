@@ -21,9 +21,11 @@ function accessLog(req, res, next) {
     const tool = req.mcpToolName || '-';
     // No recorded outcome means no handler ran: the SDK refused the call
     // itself, either an unknown tool or arguments that fail the input schema.
-    // Both are the caller's doing, so invalid. The exception is a response
-    // that is an HTTP error, or a controller that failed outright: ours.
-    const failedOutright = res.statusCode >= 400 || req.mcpToolFailed === true;
+    // Both are the caller's doing, so invalid; so is a 4xx from the transport
+    // (a 406 for an Accept header without text/event-stream, a 400 for a
+    // malformed JSON-RPC envelope). Only a 5xx, which the controller's catch
+    // answers with, is ours.
+    const failedOutright = res.statusCode >= 500;
     const outcome = req.mcpToolName ? req.mcpToolOutcome || (failedOutright ? 'error' : 'invalid') : '-';
     const line = `${res.statusCode} ${req.method} ${req.path} tool=${tool} outcome=${outcome} ip=${req.ip} user=${user}`;
     console.log(line);

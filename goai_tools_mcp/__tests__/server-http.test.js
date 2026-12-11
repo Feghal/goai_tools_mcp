@@ -243,6 +243,33 @@ describe('access log outcome', () => {
     expect(await outcomeFor('check_contrast')).toBe('error');
   });
 
+  test('a tools/call the transport refuses for its Accept header (406) logs outcome=invalid', async () => {
+    // The client's own mistake: it did not offer text/event-stream. No handler runs.
+    const res = await request({
+      method: 'POST',
+      path: '/mcp',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 40, method: 'tools/call',
+        params: { name: 'check_contrast', arguments: { foreground: '#111111', background: '#ffffff' } },
+      }),
+    });
+    expect(res.status).toBe(406);
+    expect(await outcomeFor('check_contrast')).toBe('invalid');
+  });
+
+  test('a malformed JSON-RPC envelope that still names a tool (400) logs outcome=invalid', async () => {
+    // Recognisable as tools/call with a name, but no "jsonrpc" member.
+    const res = await request({
+      method: 'POST',
+      path: '/mcp',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ id: 41, method: 'tools/call', params: { name: 'check_contrast', arguments: {} } }),
+    });
+    expect(res.status).toBe(400);
+    expect(await outcomeFor('check_contrast')).toBe('invalid');
+  });
+
   test('the controller\'s own 500 path logs outcome=error', async () => {
     jest.spyOn(StreamableHTTPServerTransport.prototype, 'handleRequest').mockRejectedValue(new Error('transport blew up'));
     const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});

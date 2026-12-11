@@ -61,7 +61,7 @@ class InputError extends Error {
 }
 
 // The same result a client gets from fail() — isError:true and the same text
-// — plus a `_meta` kind so server.js's access log can tell "the caller sent
+// — plus a `_meta` kind so the outcome recorder in controllers/mcpController.js can tell "the caller sent
 // something unusable" (outcome=invalid) from "the tool broke" (outcome=error).
 // `_meta` is the MCP result field reserved for exactly this kind of
 // out-of-band annotation; clients that ignore it see no difference.

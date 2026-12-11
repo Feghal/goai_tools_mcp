@@ -78,8 +78,9 @@ app.post('/mcp', (req, res) => {
   //            error.
   mcpController.handleMcpRequest(req, res).catch(() => {
     // Reaches here only if the controller's own catch could not answer at
-    // all, i.e. nothing was written.
-    req.mcpToolFailed = true;
+    // all, i.e. nothing was written. Answer 500 so the request still ends and
+    // the access log (which reads status >= 500 as outcome=error) sees it.
+    if (!res.headersSent) res.status(500).end();
   });
 });
 
