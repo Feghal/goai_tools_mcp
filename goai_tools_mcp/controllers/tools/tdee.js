@@ -58,7 +58,7 @@ function computeTdee(input) {
   //   if (!i.age || !i.h || !i.w || i.age < 14 || i.h < 100 || i.w < 25) return;
   // There the page just leaves the result blank; here it's a bad-input error.
   if (!age || age < 14 || !heightCm || heightCm < 100 || !weightKg || weightKg < 25) {
-    throw new Error(
+    throw new toolResult.InputError(
       'Inputs resolve to an out-of-range body: age must be >= 14, height >= 100 cm (~39 in), and weight >= 25 kg (~55 lb).'
     );
   }
@@ -333,7 +333,7 @@ function register(server) {
         const result = computeTdee(args);
         return toolResult.ok(result);
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

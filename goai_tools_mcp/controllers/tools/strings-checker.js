@@ -193,7 +193,7 @@ const MAX_FILES = 40;
 function checkStringsFiles(input) {
   const files = input.files;
   if (!Array.isArray(files) || files.length < 2) {
-    throw new Error('at least two .strings files are required to compare');
+    throw new toolResult.InputError('at least two .strings files are required to compare');
   }
 
   // Aggregate decoded-input cap across every file, checked from the base64
@@ -205,7 +205,7 @@ function checkStringsFiles(input) {
     const d = decodeBuffer(buffers[i]);
     const out = parseStringsText(d.text);
     if (out.entries.length > MAX_ENTRIES_PER_FILE) {
-      throw new Error(
+      throw new toolResult.InputError(
         `"${f.name}" parsed to ${out.entries.length} entries, over the ${MAX_ENTRIES_PER_FILE}-entry per-file limit.`
       );
     }
@@ -448,7 +448,7 @@ function register(server) {
         const result = checkStringsFiles(args);
         return toolResult.ok(result);
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

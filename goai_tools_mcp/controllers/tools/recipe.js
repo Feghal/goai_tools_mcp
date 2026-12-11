@@ -206,7 +206,7 @@ function computeIngredientConversion(input) {
   // without n, so this is the "recognized bad input, not a bug" case --
   // thrown here and turned into toolResult.fail() by register() below,
   // same as contrast.js's badHexError().
-  if (!isFinite(n)) throw new Error(BAD_AMOUNT_MSG);
+  if (!isFinite(n)) throw new toolResult.InputError(BAD_AMOUNT_MSG);
 
   const row = DATA[ingredient];
   const dens = density(row, variant);
@@ -453,7 +453,7 @@ function register(server) {
         const result = computeIngredientConversion(args);
         return toolResult.ok(result);
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );
@@ -473,7 +473,7 @@ function register(server) {
         const result = scaleRecipeLines(args);
         return toolResult.ok(result);
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

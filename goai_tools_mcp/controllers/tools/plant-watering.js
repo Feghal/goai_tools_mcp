@@ -81,7 +81,7 @@ function computeWateringCalendar(input, now) {
 
   const startDate = input.startDate || isoDate(now);
   if (!isValidCalendarDate(startDate)) {
-    throw new Error(`startDate "${input.startDate}" is not a real calendar date in YYYY-MM-DD form.`);
+    throw new toolResult.InputError(`startDate "${input.startDate}" is not a real calendar date in YYYY-MM-DD form.`);
   }
 
   // Dedupe while preserving first-occurrence order — mirrors the source's
@@ -259,7 +259,7 @@ function register(server) {
         const result = computeWateringCalendar(args);
         return toolResult.ok(result);
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

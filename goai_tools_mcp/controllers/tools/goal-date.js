@@ -44,11 +44,11 @@ function roundTo1(n) {
 function addDaysIso(referenceDateStr, days) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(referenceDateStr || '');
   if (!m) {
-    throw new Error(`referenceDate "${referenceDateStr}" is not a valid ISO date (YYYY-MM-DD)`);
+    throw new toolResult.InputError(`referenceDate "${referenceDateStr}" is not a valid ISO date (YYYY-MM-DD)`);
   }
   const date = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
   if (isNaN(date.getTime())) {
-    throw new Error(`referenceDate "${referenceDateStr}" is not a valid calendar date`);
+    throw new toolResult.InputError(`referenceDate "${referenceDateStr}" is not a valid calendar date`);
   }
   date.setUTCDate(date.getUTCDate() + Math.round(days));
   return date.toISOString().slice(0, 10);
@@ -69,7 +69,7 @@ function computeGoalDateProjection(input) {
     // schema-inexpressible combined guard as a recognized bad-input
     // condition, not a bug -- register()'s handler turns this into
     // toolResult.fail.
-    throw new Error('height resolves to zero or less once feet/inches are combined');
+    throw new toolResult.InputError('height resolves to zero or less once feet/inches are combined');
   }
 
   const currentWeightKg = metric ? input.currentWeight : input.currentWeight / LB_PER_KG;
@@ -329,7 +329,7 @@ function register(server) {
         const result = computeGoalDateProjection({ ...args, referenceDate });
         return toolResult.ok(result);
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

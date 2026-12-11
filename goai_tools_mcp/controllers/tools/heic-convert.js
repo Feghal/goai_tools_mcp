@@ -325,7 +325,7 @@ function register(server) {
 
         return { content: [...meta.content, ...binContent], structuredContent: meta.structuredContent };
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

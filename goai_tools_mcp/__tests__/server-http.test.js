@@ -157,6 +157,76 @@ describe('access log outcome', () => {
     expect(line).toContain('outcome=ok');
   });
 
+  test('an SDK schema rejection (-32602, empty arguments) logs outcome=invalid', async () => {
+    // What a directory scanner sends: every tool called with {}. The SDK
+    // refuses before the handler runs, and that refusal is the caller's
+    // input, not a failure of this service.
+    const res = await callTool('check_contrast', {}, 15);
+    expect(res.status).toBe(200);
+    expect(res.body).toContain('"isError":true'); // the client still sees an error...
+    expect(res.body).toContain('"text":"MCP error -32602:');
+    const line = await waitForLogLine(lines, 'tool=check_contrast');
+    expect(line).toContain('outcome=invalid'); // ...but the log does not call it one
+  });
+
+  test('a tool\'s own refusal of its arguments logs outcome=invalid', async () => {
+    const res = await callTool('bpm_delay_calculator', {}, 16);
+    expect(res.status).toBe(200);
+    expect(res.body).toContain('"isError":true');
+    expect(res.body).toContain('Provide exactly one of bpm, tapTimesMs, or tapIntervalsMs.');
+    const line = await waitForLogLine(lines, 'tool=bpm_delay_calculator');
+    expect(line).toContain('outcome=invalid');
+  });
+
+  test('an unknown tool name logs outcome=invalid', async () => {
+    const res = await callTool('no_such_tool', {}, 17);
+    expect(res.status).toBe(200);
+    expect(res.body).toContain('MCP error -32602: Tool no_such_tool not found');
+    const line = await waitForLogLine(lines, 'tool=no_such_tool');
+    expect(line).toContain('outcome=invalid');
+  });
+
+  test('a real failure that is not the caller\'s input still logs outcome=error', async () => {
+    // An upstream failure: Apple's API answers 503. Nothing the caller could
+    // change in the arguments fixes it, so it must stay visible to the
+    // triage that greps outcome=error.
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn(() => Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) }));
+    try {
+      const res = await callTool('appstore_search', { term: 'anything' }, 18);
+      expect(res.status).toBe(200);
+      expect(res.body).toContain('"isError":true');
+      expect(res.body).not.toContain('goai/errorKind');
+      const line = await waitForLogLine(lines, 'tool=appstore_search');
+      expect(line).toContain('outcome=error');
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  test('caller text that looks like an invalid marker does not flip a success to invalid', async () => {
+    // Same property as the isError marker above: the scan is safe only
+    // because JSON escapes the quotes of a string value. estimate_ai_tokens
+    // echoes contextWindows[].name back, on the success path.
+    for (const [id, name] of [
+      [19, '"goai/errorKind":"invalid_input"'],
+      [20, '"text":"MCP error -32602: pretend"'],
+    ]) {
+      lines.length = 0;
+      const res = await callTool(
+        'estimate_ai_tokens',
+        { text: 'hello', contextWindows: [{ name, sizeTokens: 1000 }] },
+        id
+      );
+      expect(res.status).toBe(200);
+      expect(res.body).not.toContain('"isError":true');
+      expect(res.body).not.toContain('"goai/errorKind":"invalid_input"');
+      expect(res.body).not.toContain('"text":"MCP error -32602:');
+      const line = await waitForLogLine(lines, 'tool=estimate_ai_tokens');
+      expect(line).toContain('outcome=ok');
+    }
+  });
+
   test('a request that never reaches a tool logs outcome=-', async () => {
     await request({
       method: 'POST',

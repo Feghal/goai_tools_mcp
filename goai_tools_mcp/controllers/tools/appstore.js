@@ -397,7 +397,7 @@ function register(server) {
         // The input is truncated in the message: it is caller-controlled and
         // echoing it whole would let a 2 KB argument become a 2 KB error.
         const shown = String(args.appIdOrUrl).slice(0, 80);
-        return toolResult.fail(
+        return toolResult.invalid(
           `Could not find a usable numeric App Store id in "${shown}" -- pass a numeric id of at most ` +
             `${MAX_APP_ID_DIGITS} digits (e.g. "6742322421") or a full apps.apple.com link that contains one.`
         );
@@ -405,12 +405,12 @@ function register(server) {
 
       const { storefronts, invalid } = normalizeStorefronts(args.storefronts);
       if (storefronts.length === 0) {
-        return toolResult.fail(
+        return toolResult.invalid(
           'No valid 2-letter storefront codes were given (e.g. "US", "GB", "JP").'
         );
       }
       if (storefronts.length > MAX_STOREFRONTS_PER_CALL) {
-        return toolResult.fail(
+        return toolResult.invalid(
           `Requested ${storefronts.length} storefronts; up to ${MAX_STOREFRONTS_PER_CALL} are allowed per call. There are 173 App Store storefronts in total -- this tool deliberately never sweeps all of them in one call to stay well under Apple's rate limit. Call again with a different subset for additional markets.`
         );
       }

@@ -424,7 +424,7 @@ const PARAM_MEANING = {
 function buildLink({ appIdOrUrl, store, pt, ct, mt }) {
   const id = extractAppId(appIdOrUrl);
   if (!id) {
-    throw new Error(
+    throw new toolResult.InputError(
       'Enter an app ID, or paste an App Store URL (e.g. "https://apps.apple.com/us/app/x/id6478912345" or just "6478912345").'
     );
   }
@@ -474,7 +474,7 @@ function buildAppStoreLink(input) {
   const matrix = qrMatrix(built.url);
   const byteLength = Buffer.byteLength(built.url, 'utf8');
   if (!matrix) {
-    throw new Error(
+    throw new toolResult.InputError(
       `That URL is ${byteLength} bytes, longer than this encoder handles (byte-mode, error-correction level M, versions 1-10 top out at ${MAX_QR_BYTES} bytes). Shorten the campaign token (ct) or provider token (pt), or call again with includeQr:false to still get the URL.`
     );
   }
@@ -600,7 +600,7 @@ function register(server) {
         });
         return { content: [...meta.content, ...bin.content], structuredContent: meta.structuredContent };
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

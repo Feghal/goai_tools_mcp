@@ -502,7 +502,7 @@ function register(server) {
     async (args) => {
       try {
         const result = analyzeAndStripImage(args);
-        if (result.fail) return toolResult.fail(result.fail);
+        if (result.fail) return toolResult.invalid(result.fail);
         const metaResult = toolResult.ok(result.report);
         if (result.cleanedBuffer) {
           const binResult = outputStore.emitBinaryOutput({
@@ -514,7 +514,7 @@ function register(server) {
         }
         return metaResult;
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

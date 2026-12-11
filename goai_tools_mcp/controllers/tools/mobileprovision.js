@@ -342,10 +342,10 @@ function register(server) {
     async (args) => {
       try {
         const result = inspectMobileprovision(args.base64);
-        if (!result.ok) return toolResult.fail(result.message);
+        if (!result.ok) return toolResult.invalid(result.message);
         return toolResult.ok(result);
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

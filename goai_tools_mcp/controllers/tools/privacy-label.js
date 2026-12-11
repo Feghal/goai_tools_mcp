@@ -290,7 +290,7 @@ function register(server) {
         const result = buildAppPrivacyLabel(args.items);
         return toolResult.ok(result);
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

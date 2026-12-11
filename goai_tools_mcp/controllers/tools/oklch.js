@@ -227,7 +227,7 @@ const rampInputSchema = z.object({
 function resolveBase({ color, l, c, h }) {
   if (color !== undefined) {
     const parsed = parseColor(color);
-    if (!parsed) throw new Error(BAD_COLOR_MESSAGE);
+    if (!parsed) throw new toolResult.InputError(BAD_COLOR_MESSAGE);
     return parsed;
   }
   return { l, c, h };
@@ -397,7 +397,7 @@ function register(server) {
       try {
         return toolResult.ok(convertColor(args));
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );
@@ -416,7 +416,7 @@ function register(server) {
       try {
         return toolResult.ok(buildRamp(args));
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

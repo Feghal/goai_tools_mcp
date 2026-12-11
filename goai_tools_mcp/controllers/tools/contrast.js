@@ -203,7 +203,7 @@ function findNearestPassingColor({ foreground, background, adjust, target }) {
   if (target === undefined) target = 'normal-aa';
   const targetRatio = Object.prototype.hasOwnProperty.call(TARGET_PRESETS, target) ? TARGET_PRESETS[target] : target;
   if (!(typeof targetRatio === 'number' && targetRatio > 0)) {
-    throw new Error(`target: must be a positive ratio or one of ${Object.keys(TARGET_PRESETS).join(', ')} (got ${target}).`);
+    throw new toolResult.InputError(`target: must be a positive ratio or one of ${Object.keys(TARGET_PRESETS).join(', ')} (got ${target}).`);
   }
 
   const move = adjust === 'foreground' ? fgRgb : bgRgb;
@@ -341,7 +341,7 @@ function register(server) {
       try {
         return toolResult.ok(checkContrast(args));
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );
@@ -371,7 +371,7 @@ function register(server) {
       try {
         return toolResult.ok(findNearestPassingColor(args));
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

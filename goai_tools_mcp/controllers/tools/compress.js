@@ -290,7 +290,7 @@ function register(server) {
         const meta = toolResult.ok(result.stats);
         return { content: [...meta.content, ...bin.content], structuredContent: meta.structuredContent };
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );
@@ -327,7 +327,7 @@ function register(server) {
         const result = await compressionCurve(args);
         return toolResult.ok(result);
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

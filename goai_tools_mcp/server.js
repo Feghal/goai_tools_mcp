@@ -58,28 +58,54 @@ app.post('/mcp', (req, res) => {
     // Reaches here only if the controller's own catch could not answer at
     // all, i.e. nothing was written for watchToolOutcome to read.
     req.mcpToolOk = false;
+    req.mcpToolOutcome = 'error';
   });
 });
 
 // A failed tool call and a good one are indistinguishable from out here:
 // handleMcpRequest resolves for both, and the HTTP status is 200 either way.
-// The tool's own verdict exists only inside the JSON-RPC body, as the
-// result's isError flag — so that is what the access log has to read. The
-// runbook's abuse triage greps this log for failing calls, and deriving
-// "ok" from "the promise resolved" made it blind to exactly those.
+// The tool's own verdict exists only inside the JSON-RPC body, so that is
+// what the access log has to read. The runbook's abuse triage greps this log
+// for failing calls, and deriving "ok" from "the promise resolved" made it
+// blind to exactly those.
+//
+// Three outcomes, not two:
+//   ok       nothing in the response says the call failed.
+//   error    the result carries isError:true and nothing says the caller was
+//            at fault: a tool that crashed, an upstream (iTunes) that failed,
+//            ffmpeg that exited non-zero, the busy gate. This is the one
+//            abuse triage and the service watcher count as a real failure.
+//   invalid  the caller sent something unusable: a tool refusing its own
+//            arguments (the result's _meta carries goai/errorKind
+//            invalid_input), or the MCP SDK refusing them before the handler
+//            ran (an `MCP error -32602:` text: schema validation, unknown tool).
+//            Same isError:true response for the client; separate in the log
+//            because directory scanners call every tool with empty arguments,
+//            and counting those refusals as outcome=error would raise a false
+//            alert on any long scan while burying the failures that matter.
+//            When a failure is not clearly the caller's, it stays error.
 //
 // Scanned as it streams past rather than buffered and parsed: an inline
 // result can be several megabytes of base64 on a 400 MB box, and neither a
-// second copy nor a full JSON.parse of it is worth one log field. The marker
+// second copy nor a full JSON.parse of it is worth one log field. Each marker
 // is unambiguous — the SDK serialises with JSON.stringify and no spacing, so
-// this exact byte sequence cannot occur inside a string value, where a quote
-// would be escaped. The carry-over covers a marker split across two writes.
+// these exact byte sequences cannot occur inside a string value, where a quote
+// would be escaped; caller text echoed into a result cannot fake any of them.
+// The carry-over covers a marker split across two writes.
 const IS_ERROR_MARKER = '"isError":true';
+const INVALID_MARKERS = [
+  '"goai/errorKind":"invalid_input"', // utils/toolResult.js invalid()
+  '"text":"MCP error -32602:', // the SDK's own validation / unknown-tool errors
+];
+const ALL_MARKERS = [IS_ERROR_MARKER, ...INVALID_MARKERS];
 
 function watchToolOutcome(req, res) {
   req.mcpToolOk = true;
-  const overlap = IS_ERROR_MARKER.length - 1;
+  req.mcpToolOutcome = 'ok';
+  const overlap = Math.max(...ALL_MARKERS.map((m) => m.length)) - 1;
   let carry = '';
+  let sawError = false;
+  let sawInvalid = false;
 
   // The transport writes Uint8Array chunks, not strings or Buffers — the
   // first cut of this checked Buffer.isBuffer and silently matched nothing,
@@ -91,15 +117,23 @@ function watchToolOutcome(req, res) {
     return null;
   };
 
+  const settle = () => {
+    req.mcpToolOutcome = sawInvalid ? 'invalid' : sawError ? 'error' : 'ok';
+    req.mcpToolOk = req.mcpToolOutcome === 'ok';
+  };
+
   const scan = (chunk) => {
-    if (req.mcpToolOk === false) return;
+    // Invalid wins over error and nothing outranks it, so once seen there is
+    // nothing left to learn from the rest of the (possibly huge) body.
+    if (sawInvalid) return;
     const body = searchable(chunk);
     if (body === null) return;
     const head = body.slice(0, overlap).toString();
-    if (body.indexOf(IS_ERROR_MARKER) !== -1 || (carry + head).includes(IS_ERROR_MARKER)) {
-      req.mcpToolOk = false;
-      return;
-    }
+    const joined = carry + head;
+    const has = (marker) => body.indexOf(marker) !== -1 || joined.includes(marker);
+    if (!sawError && has(IS_ERROR_MARKER)) sawError = true;
+    if (INVALID_MARKERS.some(has)) sawInvalid = true;
+    if (sawError || sawInvalid) settle();
     // Keep the last overlap-1 characters seen, across however many chunks
     // that took, so a run of tiny writes cannot hide the marker between them.
     const tail = body.slice(Math.max(0, body.length - overlap)).toString();

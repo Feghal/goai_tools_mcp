@@ -219,7 +219,7 @@ async function probeVideo(filePath, timeoutMs) {
   const { stderr } = await runFfmpeg([...THREAD_ARGS, '-i', filePath], { timeoutMs });
   const resMatch = stderr.match(/Video:[^\n]*?(\d{2,5})x(\d{2,5})/);
   if (!resMatch) {
-    throw new Error(
+    throw new toolResult.InputError(
       `That file could not be read as a video (no decodable video stream found). ffmpeg said: ${stderr.trim().slice(-400) || 'no output'}`
     );
   }
@@ -590,7 +590,7 @@ async function convertVideoToGif(rawInput) {
     buf = byteLimits.decode(input.videoBase64, MAX_INPUT_VIDEO_BYTES);
   } catch (err) {
     if (err instanceof byteLimits.InputTooLargeError) {
-      throw new Error(
+      throw new toolResult.InputError(
         `That video is ${(err.actualBytes / 1e6).toFixed(1)} MB; convert_video_to_gif accepts at most ` +
         `${MAX_INPUT_VIDEO_BYTES / 1e6} MB of video per request. (The request body, the parsed JSON and ` +
         'the decoded bytes are all live at once, so a video costs roughly 3.7x its own size before a ' +
@@ -620,10 +620,10 @@ async function convertVideoToGif(rawInput) {
     // Exact port of the source's `go` handler's opening guard:
     //   if (span < 0.25) { status = tooShort; return; }
     if (!(span >= 0.25)) {
-      throw new Error('Drag the handles apart to select at least a quarter of a second (the trim range must be at least 0.25s).');
+      throw new toolResult.InputError('Drag the handles apart to select at least a quarter of a second (the trim range must be at least 0.25s).');
     }
     if (span > MAX_SPAN_SECONDS) {
-      throw new Error(
+      throw new toolResult.InputError(
         `The trim range is ${span.toFixed(2)}s; convert_video_to_gif accepts at most ${MAX_SPAN_SECONDS}s per request ` +
         '(that bound is on how much source video has to be decoded, which is the part that does not get cheaper ' +
         'when you lower size or fps). Send a shorter startSeconds/endSeconds window.'
@@ -657,7 +657,7 @@ async function convertVideoToGif(rawInput) {
       const fit = largestFittingSize(sourceWidth, sourceHeight, emittedFrames);
       const maxFrames = Math.floor(MAX_OUTPUT_PIXELS / (width * height));
       const maxSpan = (maxFrames * speed) / fps / (motion === 'bounce' ? 2 : 1);
-      throw new Error(
+      throw new toolResult.InputError(
         `That request would emit ${width}x${height} x ${emittedFrames} frames = ` +
         `${(outputPixels / 1e6).toFixed(1)} megapixels of animation; convert_video_to_gif allows at most ` +
         `${MAX_OUTPUT_PIXELS / 1e6} megapixels (width x height x frames) so the whole conversion fits a 400 MB ` +
@@ -760,7 +760,7 @@ function register(server) {
         const meta = toolResult.ok(result.stats);
         return { content: [...meta.content, ...bin.content], structuredContent: meta.structuredContent };
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

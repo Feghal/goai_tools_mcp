@@ -474,7 +474,7 @@ async function renderScreenshots(input) {
   const width100 = makeWidthCache();
 
   const pageList = input.pages || [];
-  if (!pageList.length) throw new Error('pages must contain at least 1 entry');
+  if (!pageList.length) throw new toolResult.InputError('pages must contain at least 1 entry');
   if (pageList.length > LIMITS.MAX_PAGES) {
     throw tooLarge('pages', pageList.length, LIMITS.MAX_PAGES, 'entries',
       'Split the set across several calls.');
@@ -496,7 +496,7 @@ async function renderScreenshots(input) {
   const sizeKeys = input.size === 'all' ? Object.keys(SIZES) : [input.size];
   const renders = pageList.length * sizeKeys.length;
   if (renders > LIMITS.MAX_RENDERS_PER_CALL) {
-    throw new Error(
+    throw new toolResult.InputError(
       `this call would render ${renders} PNGs (${pageList.length} pages x ${sizeKeys.length} sizes), ` +
       `over the ${LIMITS.MAX_RENDERS_PER_CALL} render limit for render_app_store_screenshot. ` +
       (sizeKeys.length > 1
@@ -558,7 +558,7 @@ async function renderScreenshots(input) {
     try {
       img = await loadImage(buf);
     } catch (e) {
-      throw new Error(`pages[${j}].imageBase64 is not a decodable image: ${e.message}`);
+      throw new toolResult.InputError(`pages[${j}].imageBase64 is not a decodable image: ${e.message}`);
     }
     const w = img.width, h = img.height;
     try {
@@ -624,7 +624,7 @@ async function renderScreenshots(input) {
         if (src) live += src.w * src.h * 4;
       });
       if (live > LIMITS.MAX_LIVE_IMAGE_BYTES) {
-        throw new Error(
+        throw new toolResult.InputError(
           `page ${i + 1} at the ${label} size has enough devices spilling onto it that painting it needs ` +
           `${Math.round(live / 1e6)} MB of decoded screenshots at once, over the ` +
           `${Math.round(LIMITS.MAX_LIVE_IMAGE_BYTES / 1e6)} MB limit for render_app_store_screenshot. ` +
@@ -803,7 +803,7 @@ function register(server) {
         const bin = outputStore.emitBinaryOutput({ buffer: zipBuf, mimeType: 'application/zip', filename: 'app-store-screenshots.zip' });
         return { content: [...metaResult.content, ...bin.content], structuredContent: metaResult.structuredContent };
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

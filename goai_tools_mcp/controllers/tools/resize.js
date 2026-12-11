@@ -130,13 +130,13 @@ async function resizeImages(input) {
   // direct call that skipped the schema's customWidth/customHeight defaults)
   // would slip past the check silently. Reject it explicitly instead.
   if (!Number.isFinite(totalOutputPixels) || pixelsPerImage <= 0) {
-    throw new Error(
+    throw new toolResult.InputError(
       `The "${input.preset}" preset resolved to no usable output size` +
         (input.preset === 'custom' ? ' -- customWidth and customHeight are required for the custom preset.' : '.')
     );
   }
   if (totalOutputPixels > MAX_TOTAL_OUTPUT_PIXELS) {
-    throw new Error(
+    throw new toolResult.InputError(
       `This call would produce ${input.images.length} images x ${spec.sizes.length} size(s) = ` +
         `${totalOutputPixels} output pixels, over the ${MAX_TOTAL_OUTPUT_PIXELS}-pixel per-call limit. ` +
         `The "${input.preset}" preset costs ${pixelsPerImage} pixels per image, so at most ` +
@@ -174,7 +174,7 @@ async function resizeImages(input) {
       await pipelineBase.metadata();
     } catch (err) {
       if (err instanceof byteLimits.ImageTooLargeError) throw err;
-      throw new Error(`"${item.name}" could not be read as an image (${err.message}).`);
+      throw new toolResult.InputError(`"${item.name}" could not be read as an image (${err.message}).`);
     }
 
     for (let si = 0; si < spec.sizes.length; si++) {
@@ -197,7 +197,7 @@ async function resizeImages(input) {
       // how well any given image's content will compress as PNG.
       totalOutputBytes += outBuffer.length;
       if (totalOutputBytes > MAX_TOTAL_OUTPUT_BYTES) {
-        throw new Error(
+        throw new toolResult.InputError(
           `The resized output passed ${MAX_TOTAL_OUTPUT_BYTES} bytes at "${fileName}" and was stopped. ` +
             'These images compress poorly as PNG at the requested sizes -- send fewer per call.'
         );
@@ -361,7 +361,7 @@ function register(server) {
         const meta = toolResult.ok(result.stats);
         return { content: [...meta.content, ...bin.content], structuredContent: meta.structuredContent };
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

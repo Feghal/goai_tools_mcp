@@ -193,7 +193,7 @@ async function generateAppIconSet(input) {
   try {
     img = await loadImage(buffer);
   } catch (err) {
-    throw new Error(`Source image could not be read as an image (${err.message}).`);
+    throw new toolResult.InputError(`Source image could not be read as an image (${err.message}).`);
   }
 
   // @napi-rs/canvas's loadImage() applies NO dimension limit of its own, and
@@ -342,7 +342,7 @@ function register(server) {
         const meta = toolResult.ok(result.stats);
         return { content: [...meta.content, ...bin.content], structuredContent: meta.structuredContent };
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

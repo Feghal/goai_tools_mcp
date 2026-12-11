@@ -111,6 +111,7 @@ describe('appstore_compare_markets storefront-count clamp (no network should occ
     });
 
     expect(res.isError).toBe(true);
+    expect(res._meta).toEqual({ 'goai/errorKind': 'invalid_input' });
     expect(global.fetch).not.toHaveBeenCalled();
   });
 });
@@ -162,6 +163,8 @@ describe('appstore_search against a mocked fetch (real captured fixture)', () =>
 
     expect(res.isError).toBe(true);
     expect(res.content[0].text).toMatch(/403|rate/i);
+    // An upstream failure is not the caller's input: it must stay outcome=error.
+    expect(res._meta).toBeUndefined();
   });
 });
 

@@ -183,7 +183,7 @@ function register(server) {
         const result = estimateWindowLight(args);
         return toolResult.ok(result);
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

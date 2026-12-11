@@ -32,7 +32,7 @@ const outputStore = require('../../utils/outputStore');
 const HEX_RE = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
 function normalizeHex(value, field) {
   const m = HEX_RE.exec(String(value).trim());
-  if (!m) throw new Error(`${field}: "${value}" is not a hex colour. Use a value like #ffffff or #fff.`);
+  if (!m) throw new toolResult.InputError(`${field}: "${value}" is not a hex colour. Use a value like #ffffff or #fff.`);
   let h = m[1].toLowerCase();
   if (h.length === 3) h = h.split('').map((c) => c + c).join('');
   return '#' + h;
@@ -372,7 +372,7 @@ function register(server) {
     async (args) => {
       try {
         const result = await generateFaviconSet(args);
-        if (result.error) return toolResult.fail(result.error);
+        if (result.error) return toolResult.invalid(result.error);
 
         const meta = toolResult.ok({
           manifest: result.manifest,
@@ -395,7 +395,7 @@ function register(server) {
 
         return { content: [...meta.content, ...binContent], structuredContent: meta.structuredContent };
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

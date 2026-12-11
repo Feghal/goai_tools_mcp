@@ -78,7 +78,7 @@ function resolveTimeSignature(timeSignature) {
 function resolveTempo(input) {
   const provided = ['bpm', 'tapTimesMs', 'tapIntervalsMs'].filter((k) => input[k] !== undefined);
   if (provided.length !== 1) {
-    throw new Error('Provide exactly one of bpm, tapTimesMs, or tapIntervalsMs.');
+    throw new toolResult.InputError('Provide exactly one of bpm, tapTimesMs, or tapIntervalsMs.');
   }
 
   if (input.bpm !== undefined) {
@@ -90,7 +90,7 @@ function resolveTempo(input) {
     times = input.tapTimesMs;
     for (let i = 1; i < times.length; i++) {
       if (times[i] <= times[i - 1]) {
-        throw new Error('tapTimesMs must be strictly increasing millisecond timestamps, in tap order.');
+        throw new toolResult.InputError('tapTimesMs must be strictly increasing millisecond timestamps, in tap order.');
       }
     }
   } else {
@@ -121,7 +121,7 @@ function resolveTempo(input) {
     // Mirrors the source's "keepTapping" state (taps.length < 2 → no tempo
     // yet) — but an API call has no follow-up tap to wait for, so this is a
     // reportable failure rather than a UI status message.
-    throw new Error('Not enough taps in the final session (taps within 2000 ms of each other) to compute a tempo — at least 2 are required.');
+    throw new toolResult.InputError('Not enough taps in the final session (taps within 2000 ms of each other) to compute a tempo — at least 2 are required.');
   }
 
   const intervals = [];
@@ -136,7 +136,7 @@ function resolveTempo(input) {
   // silently render "NaN" into the tempo readout; an API caller gets a
   // clean failure instead.
   if (!isFinite(rawBpm) || rawBpm <= 0) {
-    throw new Error('Tap intervals were too inconsistent for the median-filtered outlier rejection to settle on a tempo — try steadier taps.');
+    throw new toolResult.InputError('Tap intervals were too inconsistent for the median-filtered outlier rejection to settle on a tempo — try steadier taps.');
   }
 
   const bpm = Math.round(rawBpm * 10) / 10; // Math.round(bpm * 10) / 10, written into #bpm before paint() runs.
@@ -292,7 +292,7 @@ function register(server) {
         const result = computeBpmDelay(args);
         return toolResult.ok(result);
       } catch (err) {
-        return toolResult.fail(err.message);
+        return toolResult.fromError(err);
       }
     }
   );

@@ -1,6 +1,15 @@
 'use strict';
 
-const { computeBpmDelay } = require('../controllers/tools/bpm');
+const bpm = require('../controllers/tools/bpm');
+const { InputError } = require('../utils/toolResult');
+
+const { computeBpmDelay } = bpm;
+
+function registeredHandler() {
+  let handler;
+  bpm.register({ registerTool: (_name, _def, h) => { handler = h; } });
+  return handler;
+}
 
 describe('computeBpmDelay', () => {
   test('typical case: direct bpm, default 4/4 signature, bars -> seconds', () => {
@@ -63,5 +72,28 @@ describe('computeBpmDelay', () => {
     expect(result.barDurationSeconds).toBe(1);
     expect(result.seconds).toBe(10);
     expect(result.bars).toBe(10);
+  });
+});
+
+describe('bpm_delay_calculator error classification', () => {
+  test('a bad-argument refusal is thrown as an InputError', () => {
+    // toThrow(undefined) passes on any throw, so pin the class itself first.
+    expect(typeof InputError).toBe('function');
+    expect(() => computeBpmDelay({})).toThrow(InputError);
+  });
+
+  test('the handler labels that refusal invalid_input, with the same message and isError', async () => {
+    const res = await registeredHandler()({});
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toBe('Provide exactly one of bpm, tapTimesMs, or tapIntervalsMs.');
+    expect(res._meta).toEqual({ 'goai/errorKind': 'invalid_input' });
+  });
+
+  test('an unexpected exception inside the handler stays a plain failure with no _meta', async () => {
+    // Not input: the tool's own compute step blew up on a value the schema
+    // would never have let through. A bug must keep logging outcome=error.
+    const res = await registeredHandler()({ bpm: 120, timeSignature: null });
+    expect(res.isError).toBe(true);
+    expect(res._meta).toBeUndefined();
   });
 });
