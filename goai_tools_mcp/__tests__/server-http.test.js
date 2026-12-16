@@ -305,3 +305,57 @@ describe('access log outcome', () => {
     expect(await outcomeFor('image_compress')).toBe('error');
   });
 });
+
+describe('JSON-RPC batches', () => {
+  // One POST carrying an array of N tools/call messages ran N tools while every
+  // limit (nginx limit_req/limit_conn, the Express rate limiter, the access log)
+  // counted one request. MCP removed batching in the 2025-06-18 revision, so
+  // nothing legitimate depends on it.
+  const call = (id) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'bmi_body_fat', arguments: {} } });
+  const post = (body) => request({
+    method: 'POST',
+    path: '/mcp',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify(body),
+  });
+
+  test('an array body is refused with 400 and a JSON-RPC error, and no tool runs', async () => {
+    const handle = jest.spyOn(StreamableHTTPServerTransport.prototype, 'handleRequest');
+    try {
+      const res = await post([call(1), call(2), call(3)]);
+      expect(res.status).toBe(400);
+      const parsed = JSON.parse(res.body);
+      expect(parsed).toMatchObject({ jsonrpc: '2.0', id: null, error: { code: -32600 } });
+      expect(parsed.error.message).toMatch(/batch/i);
+      expect(handle).not.toHaveBeenCalled();
+    } finally {
+      handle.mockRestore();
+    }
+  });
+
+  test('an empty array and a one-element array are refused too', async () => {
+    expect((await post([])).status).toBe(400);
+    expect((await post([call(1)])).status).toBe(400);
+  });
+
+  test('a single message still goes through', async () => {
+    const res = await post({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatch(/"tools"/);
+  });
+});
+
+describe('access log: tool name', () => {
+  test('a tool name carrying a newline cannot forge a log line', async () => {
+    const lines = [];
+    const spy = jest.spyOn(console, 'log').mockImplementation((l) => lines.push(String(l)));
+    try {
+      await callTool('nope\n200 POST /mcp tool=forged outcome=ok', {});
+      await waitForLogLine(lines, 'tool=invalid-name');
+      expect(lines.join('\n')).not.toMatch(/tool=forged/);
+      expect(lines.every((l) => !l.includes('\n'))).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

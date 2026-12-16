@@ -190,6 +190,15 @@ function planItems(base, mode) {
 async function generateAppIconSet(input) {
   const buffer = byteLimits.decode(input.imageBase64);
 
+  // From the header, before loadImage() allocates the bitmap: see
+  // byteLimits.peekDimensions. The same two checks run again on the decoded
+  // image below, for a format whose header could not be read here.
+  const declared = await byteLimits.peekDimensions(buffer);
+  if (declared) {
+    byteLimits.assertSquarableSide(declared.width, declared.height, 'generate_app_icon_set');
+    byteLimits.assertPixelBudget(declared.width, declared.height, 'generate_app_icon_set');
+  }
+
   let img;
   try {
     img = await loadImage(buffer);

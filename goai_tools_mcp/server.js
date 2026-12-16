@@ -50,6 +50,20 @@ app.get('/', (_req, res) => {
 
 // The MCP endpoint. POST carries every JSON-RPC message.
 app.post('/mcp', (req, res) => {
+  // No JSON-RPC batches. An array of N tools/call messages ran N tools while
+  // every limit in front of this handler counted ONE request: nginx's limit_req
+  // and limit_conn, the rate limiter above, and the access log (which printed
+  // tool=- for it). The memory arithmetic in docker-compose.prod.yml assumes one
+  // call per request. MCP dropped batching in its 2025-06-18 revision, so no
+  // current client sends one; refusing here also keeps the answer independent of
+  // what the SDK version in use happens to do with an array.
+  if (Array.isArray(req.body)) {
+    return res.status(400).json({
+      jsonrpc: '2.0',
+      error: { code: -32600, message: 'invalid_request: JSON-RPC batch requests are not supported; send one message per POST' },
+      id: null,
+    });
+  }
   req.mcpToolName = extractToolName(req.body);
   // Only a tools/call has a verdict worth logging; everything else
   // (initialize, tools/list, notifications) is transport chatter.
@@ -101,9 +115,13 @@ app.all('/mcp', (req, res, next) => {
   });
 });
 
+const TOOL_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
 function extractToolName(body) {
   if (body && body.method === 'tools/call' && body.params && typeof body.params.name === 'string') {
-    return body.params.name;
+    // This goes into the access log before the SDK has checked that the tool
+    // exists, so it is caller-controlled text: a name with a newline in it would
+    // otherwise write a forged log line. Real tool names are short identifiers.
+    return TOOL_NAME.test(body.params.name) ? body.params.name : 'invalid-name';
   }
   return null;
 }

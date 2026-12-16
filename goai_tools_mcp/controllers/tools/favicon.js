@@ -209,6 +209,24 @@ async function generateFaviconSet(input) {
   let raw;
   try {
     raw = byteLimits.decode(input.imageBase64);
+  } catch (err) {
+    return { error: `That file could not be read as an image (${err.message}).`, invalid: true };
+  }
+
+  // From the header, before loadImage() allocates the bitmap: see
+  // byteLimits.peekDimensions. Checked again on the decoded image below, for a
+  // format whose header could not be read here.
+  try {
+    const declared = await byteLimits.peekDimensions(raw);
+    if (declared) {
+      byteLimits.assertSquarableSide(declared.width, declared.height, 'generate_favicon_set');
+      byteLimits.assertPixelBudget(declared.width, declared.height, 'generate_favicon_set');
+    }
+  } catch (err) {
+    return { error: err.message, invalid: true };
+  }
+
+  try {
     source = await loadImage(raw);
   } catch (err) {
     // `invalid` says whose fault it was: an oversized input, or bytes that

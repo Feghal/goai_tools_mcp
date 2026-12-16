@@ -557,6 +557,14 @@ async function renderScreenshots(input) {
     const j = withImages[n].j;
     const buf = bufs[n];
 
+    // From the header, before loadImage() allocates the bitmap: see
+    // byteLimits.peekDimensions. Checked again on the decoded image below, for
+    // a format whose header could not be read here.
+    const declared = await byteLimits.peekDimensions(buf);
+    if (declared) {
+      byteLimits.assertPixelBudget(declared.width, declared.height, `render_app_store_screenshot pages[${j}].imageBase64`, LIMITS.MAX_IMAGE_PIXELS);
+    }
+
     let img;
     try {
       img = await loadImage(buf);

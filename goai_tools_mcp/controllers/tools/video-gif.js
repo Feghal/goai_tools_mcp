@@ -104,6 +104,8 @@ const MAX_OUTPUT_PIXELS = 12 * 1000 * 1000;
 // ffmpeg has to DECODE (a 60 s trim sampled down to 20 frames is cheap in
 // pixels and ruinous in decode time).
 const MAX_WIDTH = 720;
+// Largest SOURCE frame accepted, in pixels: 4K UHD. See the check after the probe.
+const MAX_SOURCE_PIXELS = 3840 * 2160;
 const MAX_FRAMES = 120;
 const MAX_SPAN_SECONDS = 10;
 
@@ -175,6 +177,41 @@ function extFromMime(mimeType) {
   return 'bin'; // ffmpeg demuxes by content, not extension, so this is only cosmetic
 }
 
+// Which ffmpeg demuxer a buffer may be read with, from its first bytes, or null
+// when it is not one of the video containers this tool accepts.
+//
+// ffmpeg left to choose for itself picks the demuxer from the content, and
+// several of its demuxers are not video at all but lists of OTHER files to
+// open: an uploaded HLS playlist naming an absolute path on this server was
+// demuxed and transcoded back to the caller. So the choice is made here, from
+// magic bytes, and handed to ffmpeg as -f: a playlist then never reaches a
+// playlist demuxer, whatever mimeType the caller claimed.
+//   'mov'       ISO base media: MP4, MOV, M4V, 3GP ("ftyp" at byte 4; some
+//               QuickTime files start with moov / mdat / wide / free instead)
+//   'matroska'  WebM and MKV (the EBML magic 1A 45 DF A3)
+const ISO_FIRST_BOXES = new Set(['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip']);
+function sniffContainer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
+  if (ISO_FIRST_BOXES.has(buf.toString('latin1', 4, 8))) return 'mov';
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'matroska';
+  return null;
+}
+
+// The input half of every ffmpeg command line here. -f pins the demuxer chosen
+// by sniffContainer; -protocol_whitelist file means that even a container that
+// can reference other resources may only open plain local files, never http,
+// tcp, concat, data or subfile. Both are input options and must precede -i.
+//
+// There is deliberately no way to get a bare `-i` out of this: an unknown or
+// missing demuxer throws. The helpers below default theirs to 'mov' (what a
+// direct call from a test passes them); convertVideoToGif always passes the
+// sniffed one.
+const DEMUXERS = new Set(['mov', 'matroska']);
+function inputArgs(demuxer, filePath) {
+  if (!DEMUXERS.has(demuxer)) throw new Error(`inputArgs: unsupported demuxer ${JSON.stringify(demuxer)}`);
+  return ['-f', demuxer, '-protocol_whitelist', 'file', '-i', filePath];
+}
+
 function appendStderr(buf, chunk) {
   if (buf.length >= STDERR_KEEP_BYTES) return buf;
   return (buf + chunk.toString('utf8')).slice(-STDERR_KEEP_BYTES);
@@ -215,8 +252,8 @@ function runFfmpeg(args, opts) {
 // ffmpeg-static ships ffmpeg only, not ffprobe, so duration and resolution
 // are read from `ffmpeg -i <file>` itself: with no output specified it always
 // exits non-zero, but stderr carries the stream info we need either way.
-async function probeVideo(filePath, timeoutMs) {
-  const { stderr, code, timedOut } = await runFfmpeg([...THREAD_ARGS, '-i', filePath], { timeoutMs });
+async function probeVideo(filePath, timeoutMs, demuxer) {
+  const { stderr, code, timedOut } = await runFfmpeg([...THREAD_ARGS, ...inputArgs(demuxer || 'mov', filePath)], { timeoutMs });
   const resMatch = stderr.match(/Video:[^\n]*?(\d{2,5})x(\d{2,5})/);
   if (!resMatch) {
     const message =
@@ -259,7 +296,7 @@ async function probeVideo(filePath, timeoutMs) {
 // `count` frames: extras are never even read off the pipe, and if ffmpeg
 // produced fewer, the last real frame is repeated to pad out the rest (by
 // reference -- a repeated frame costs one array slot, not another bitmap).
-function extractFrames({ inputPath, start, end, span, count, width, height, timeoutMs }) {
+function extractFrames({ inputPath, demuxer, start, end, span, count, width, height, timeoutMs }) {
   const samplingFps = count / span;
   const frameBytes = width * height * 4;
   const args = [
@@ -267,7 +304,7 @@ function extractFrames({ inputPath, start, end, span, count, width, height, time
     ...THREAD_ARGS,
     '-ss', String(start),
     '-to', String(end),
-    '-i', inputPath,
+    ...inputArgs(demuxer || 'mov', inputPath),
     '-vf', `fps=${samplingFps},scale=${width}:${height}:flags=lanczos`,
     '-f', 'rawvideo',
     '-pix_fmt', 'rgba',
@@ -388,8 +425,8 @@ function applyBounce(frames, motion) {
   return frames;
 }
 
-async function buildGif({ inputPath, start, end, span, count, width, height, motion, delay, actualFps, fps, speed, maxColors, dither, timeoutMs }) {
-  const forward = await extractFrames({ inputPath, start, end, span, count, width, height, timeoutMs });
+async function buildGif({ inputPath, demuxer, start, end, span, count, width, height, motion, delay, actualFps, fps, speed, maxColors, dither, timeoutMs }) {
+  const forward = await extractFrames({ inputPath, demuxer, start, end, span, count, width, height, timeoutMs });
   const order = frameOrder(forward.length, motion);
 
   // One shared palette built across every sampled frame at once (not
@@ -475,7 +512,7 @@ async function buildGif({ inputPath, start, end, span, count, width, height, mot
 // Live Photos and silent GIF export), so this path drops audio entirely
 // (-an) rather than inventing an audio-preserving pipeline the source has no
 // equivalent of.
-async function buildVideo({ inputPath, start, end, width, height, motion, fps, speed, format, tmpDir, frameCount, timeoutMs }) {
+async function buildVideo({ inputPath, demuxer, start, end, width, height, motion, fps, speed, format, tmpDir, frameCount, timeoutMs }) {
   const outExt = format === 'mp4' ? 'mp4' : 'webm';
   const outputPath = path.join(tmpDir, `output.${outExt}`);
   const scale = `scale=${width}:${height}:flags=lanczos`;
@@ -496,7 +533,7 @@ async function buildVideo({ inputPath, start, end, width, height, motion, fps, s
     const filterComplex =
       `[0:v]${scale}${speedTerm}[base];[base]split[a][b];[b]reverse[r];[a][r]concat=n=2:v=1:a=0[outv]`;
     args = [
-      '-y', ...THREAD_ARGS, '-ss', String(start), '-to', String(end), '-i', inputPath,
+      '-y', ...THREAD_ARGS, '-ss', String(start), '-to', String(end), ...inputArgs(demuxer || 'mov', inputPath),
       '-filter_complex', filterComplex, '-map', '[outv]',
       '-r', String(fps), '-an',
     ];
@@ -505,7 +542,7 @@ async function buildVideo({ inputPath, start, end, width, height, motion, fps, s
     // is no in-file repeat instruction to add, unlike GIF's loop extension),
     // so both take the same single-pass trim+scale+speed here.
     args = [
-      '-y', ...THREAD_ARGS, '-ss', String(start), '-to', String(end), '-i', inputPath,
+      '-y', ...THREAD_ARGS, '-ss', String(start), '-to', String(end), ...inputArgs(demuxer || 'mov', inputPath),
       '-vf', scale + speedTerm, '-r', String(fps), '-an',
     ];
   }
@@ -543,7 +580,8 @@ async function buildVideo({ inputPath, start, end, width, height, motion, fps, s
     throw new Error(`ffmpeg produced an empty ${outExt} file: ${stderr.trim().slice(-400) || 'no diagnostic output'}`);
   }
 
-  const outInfo = await probeVideo(outputPath, 10000).catch(() => null);
+  // The OUTPUT's own container: this tool just wrote it, as MP4 or WebM.
+  const outInfo = await probeVideo(outputPath, 10000, format === 'mp4' ? 'mov' : 'matroska').catch(() => null);
 
   return {
     buffer: outBuf,
@@ -556,7 +594,9 @@ async function buildVideo({ inputPath, start, end, width, height, motion, fps, s
       byteSize: outBuf.length,
       requestedFps: fps,
       actualFps: fps, // -r forces a constant output rate, so requested == actual here
-      durationSeconds: outInfo && outInfo.duration != null ? Math.round(outInfo.duration * 1000) / 1000 : null,
+      // Omitted, not null, when the probe could not read it: the output schema
+      // declares an optional number, and null fails that schema outright.
+      durationSeconds: outInfo && outInfo.duration != null ? Math.round(outInfo.duration * 1000) / 1000 : undefined,
       motion,
       speed,
       outputPixels: width * height * frameCount,
@@ -606,12 +646,33 @@ async function convertVideoToGif(rawInput) {
     throw err;
   }
 
+  // Decided from the bytes, not from mimeType: see sniffContainer.
+  const demuxer = sniffContainer(buf);
+  if (!demuxer) {
+    throw new toolResult.InputError(
+      'That file could not be read as a video: it is not a container this tool accepts. Send an MP4, MOV, 3GP, WebM or MKV file ' +
+      '(playlists, streams, GIFs and other formats are not accepted).'
+    );
+  }
+
   const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'goai-video-gif-'));
   const inputPath = path.join(tmpDir, `input.${extFromMime(input.mimeType)}`);
 
   try {
     await fsp.writeFile(inputPath, buf);
-    const probe = await probeVideo(inputPath, Math.min(20000, remaining()));
+    const probe = await probeVideo(inputPath, Math.min(20000, remaining()), demuxer);
+
+    // The OUTPUT is bounded below (MAX_OUTPUT_PIXELS), but the decoder allocates
+    // whole SOURCE frames before anything is scaled, so a small file declaring a
+    // huge frame costs its full size per frame. 4K UHD is the largest thing a
+    // phone records; anything bigger is refused here, from the probe's header
+    // read, before a frame is decoded.
+    if (probe.width * probe.height > MAX_SOURCE_PIXELS) {
+      throw new toolResult.InputError(
+        `The source video is ${probe.width}x${probe.height}; convert_video_to_gif accepts frames up to ` +
+        `3840x2160 (4K). Downscale the clip before sending -- the largest output this tool makes is ${MAX_WIDTH}px wide.`
+      );
+    }
 
     let start = input.startSeconds;
     let end = input.endSeconds;
@@ -675,12 +736,12 @@ async function convertVideoToGif(rawInput) {
 
     if (isGif) {
       return await buildGif({
-        inputPath, start, end, span, count, width, height, motion, delay, actualFps,
+        inputPath, demuxer, start, end, span, count, width, height, motion, delay, actualFps,
         fps, speed, maxColors: input.colours, dither: input.dither, timeoutMs: remaining(),
       });
     }
     return await buildVideo({
-      inputPath, start, end, width, height, motion, fps, speed,
+      inputPath, demuxer, start, end, width, height, motion, fps, speed,
       format: input.format, tmpDir, frameCount: emittedFrames, timeoutMs: remaining(),
     });
   } finally {
@@ -727,7 +788,7 @@ function register(server) {
       title: 'Trim a short video into a GIF, MP4 or WebM',
       description:
         "Ports GO AI's browser Live Photo-to-GIF tool server-side: trims a SHORT video clip and converts it to an animated GIF, or (a server-side addition the browser tool cannot do) a real MP4/WebM video. " +
-        'Input is base64 video bytes plus its mimeType (any container/codec this server\'s ffmpeg build can decode) and a trim range in seconds (startSeconds/endSeconds). ' +
+        'Input is base64 video bytes plus its mimeType (an MP4, MOV, 3GP, WebM or MKV file, frames up to 3840x2160) and a trim range in seconds (startSeconds/endSeconds). ' +
         '\n\nHARD LIMITS -- this runs in a 400 MB container on one shared vCPU behind a proxy that hangs up at 125s, so an over-budget request is REJECTED up front with a message naming the limit rather than accepted and then killed. Read these before calling: ' +
         `(1) the video itself must decode to at most ${MAX_INPUT_VIDEO_BYTES / 1e6} MB -- send a pre-trimmed clip, not a whole recording; ` +
         `(2) the trim range must span at least 0.25s and at most ${MAX_SPAN_SECONDS}s; ` +
@@ -746,7 +807,7 @@ function register(server) {
       outputSchema: videoGifOutputSchema,
       inputSchema: {
         videoBase64: z.string().min(1).describe(`Base64-encoded source video bytes (not a file path or URL). The decoded video must be at most ${MAX_INPUT_VIDEO_BYTES / 1e6} MB; larger payloads are rejected before any decoding happens.`),
-        mimeType: z.string().min(1).describe('The source video\'s mime type, e.g. "video/quicktime" or "video/mp4". Used only to pick a temp-file extension; the actual format is content-sniffed by ffmpeg.'),
+        mimeType: z.string().min(1).describe('The source video\'s mime type, e.g. "video/quicktime" or "video/mp4". Used only to pick a temp-file extension; the container is identified from the file\'s own bytes, and only MP4, MOV, 3GP, WebM and MKV are accepted.'),
         startSeconds: z.number().min(0).default(INPUT_DEFAULTS.startSeconds).describe('Trim start, in seconds from the beginning of the video. Clamped to the video\'s own duration.'),
         endSeconds: z.number().gt(0).describe(`Trim end, in seconds. Must leave at least 0.25s and at most ${MAX_SPAN_SECONDS}s between startSeconds and endSeconds.`),
         size: z.literal(SIZES).default(INPUT_DEFAULTS.size).describe(`Output width in px: 0 keeps the source's own width (clamped to ${MAX_WIDTH}); otherwise 720, 480, 320 (default) or 240. Height is derived to preserve aspect ratio; both dimensions are forced even. Bigger sizes buy fewer frames -- width x height x frames is capped at ${MAX_OUTPUT_PIXELS / 1e6} megapixels.`),
@@ -778,6 +839,9 @@ module.exports = {
   register,
   toolCount: 1,
   convertVideoToGif,
+  sniffContainer,
+  inputArgs,
+  MAX_SOURCE_PIXELS,
   INPUT_DEFAULTS,
   extractFrames,
   applyBounce,

@@ -1,5 +1,7 @@
 'use strict';
 
+const { looksLikeImage } = require('./imageSniff');
+
 // The one place client-supplied base64 gets turned into bytes, so every
 // tool that accepts a file rejects an oversized one the same way instead
 // of each handler deciding for itself (or forgetting to check at all).
@@ -196,6 +198,30 @@ function assertPixelBudget(width, height, label, maxPixels) {
   }
 }
 
+// Width and height from the container HEADER, without decoding a pixel, or null
+// when the header cannot be read. For the decoders that have no limit of their
+// own (see assertPixelBudget): they allocate the whole bitmap before returning,
+// so a bound checked on their result is checked too late. A 446 KB 12000x12000
+// PNG cost 1.3-1.9 GB inside loadImage(), in a 400 MB container, before the
+// "too large" answer was produced. Callers check this first and decode only what
+// passes; a null leaves them on their existing path, bounds after decode included.
+//
+// Only buffers that start with a raster image signature are read: sharp would
+// otherwise parse an SVG through librsvg, which is exactly the work to avoid on
+// an unvetted input. limitInputPixels is off because metadata() reads the header
+// only, and the point is to learn the dimensions of an image that is too big.
+async function peekDimensions(buffer) {
+  if (!looksLikeImage(buffer)) return null;
+  try {
+    const meta = await require('sharp')(buffer, { limitInputPixels: false }).metadata();
+    const width = Number(meta.width) || 0;
+    const height = Number(meta.pageHeight || meta.height) || 0;
+    return width > 0 && height > 0 ? { width, height } : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 // The squaring tools' extra guard: cost is max(w,h)^2, not w*h.
 function assertSquarableSide(width, height, label, maxSide) {
   const cap = maxSide || MAX_SQUARE_SOURCE_SIDE;
@@ -225,4 +251,5 @@ module.exports = {
   sharpLimits,
   assertPixelBudget,
   assertSquarableSide,
+  peekDimensions,
 };
