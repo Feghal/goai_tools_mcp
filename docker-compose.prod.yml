@@ -137,6 +137,16 @@ services:
     # failed request.
     pids_limit: 256
 
+    # The process runs as the unprivileged `node` user and needs no Linux
+    # capability: drop them all, so a break-out of the Node process (this
+    # service parses untrusted images and video with native code) has nothing
+    # to escalate with. no-new-privileges closes the setuid route as well.
+    # Checked 2026-12-17 with the favicon, app-icon and video-to-GIF tools.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
     restart: unless-stopped
 
     # 10 MB x 3 files x 1 container = 30 MB worst case on a 25 GB disk shared
